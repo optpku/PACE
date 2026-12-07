@@ -174,6 +174,7 @@ def build_rci_handler(*, llm, workdir):
             "manuscript_refs": saved["manuscript_refs"],
             "manuscript_dependencies": saved["manuscript_dependencies"],
             "critic_derivations": derivations,
+            **({"progress_by_ref": saved["progress_by_ref"]} if saved.get("progress_by_ref") else {}),
         }
         if kwargs.get("on_accept"):
             kwargs["on_accept"](result)

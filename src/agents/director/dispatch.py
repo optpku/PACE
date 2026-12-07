@@ -36,6 +36,8 @@ from pace.contracts.research.director_protocol import (
     DISPATCHABLE_AGENT_IDS,
     specialist_spec,
 )
+from pace.contracts.research.progress import author_progress
+from pace.runtime.json_values import load_model_json, unwrap_json_response
 from pace.runtime.prompts import render_prompt_template
 from pace.runtime.semantic import (
     ArtifactCallHandle,
@@ -444,6 +446,14 @@ def run_specialist(
         deliverable_ref=requested_ref,
         response_ref=response_ref,
     ).to_json()
+    if normalized_agent == "research" and response_ref:
+        try:
+            response, _ = load_model_json(unwrap_json_response((root / response_ref).read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            response = None
+        progress = author_progress(response)
+        if progress:
+            result["progress_by_ref"] = {requested_ref: progress}
     published = [] if single_candidate else [
         path.relative_to(root).as_posix()
         for path in sorted((destination.parent / "findings").glob("*.md"))

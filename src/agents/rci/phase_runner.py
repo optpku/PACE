@@ -16,6 +16,7 @@ from pace.artifacts.workspace import (
     _write_json_atomic as _write_json,
 )
 from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material, path_has_symlink_component, stage_ref
+from pace.contracts.research.progress import PROGRESS_SCHEMA
 from pace.contracts.research.memory import digest
 from pace.runtime.llm import CALL_BUDGET_EXHAUSTED
 from pace.runtime.agent_environment import prepare_role_environment
@@ -240,6 +241,7 @@ class RciPhaseRunner:
             fields["gap_id"] = STRING
         if phase in AUTHORS:
             fields["dependency_refs"] = STRING_LIST
+            fields["progress"] = PROGRESS_SCHEMA
             if compact:
                 fields["dependency_refs"] = {
                     **STRING_LIST,

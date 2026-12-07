@@ -443,11 +443,13 @@ def reconcile_run_status(root: Path) -> dict:
             fcntl.flock(stream, fcntl.LOCK_UN)
 
 
-def _write_json_atomic(path: Path, payload: Any) -> None:
-    _write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+def write_json_atomic(path: Path, payload: Any) -> None:
+    """Replace a JSON file in one operation after encoding it as UTF-8."""
+    write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
-def _write_text_atomic(path: Path, content: str) -> None:
+def write_text_atomic(path: Path, content: str) -> None:
+    """Replace a UTF-8 file after its new contents have been written."""
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(
         dir=path.parent,
@@ -464,3 +466,7 @@ def _write_text_atomic(path: Path, content: str) -> None:
         except OSError:
             pass
         raise
+
+
+_write_json_atomic = write_json_atomic
+_write_text_atomic = write_text_atomic

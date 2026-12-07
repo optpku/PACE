@@ -23,6 +23,7 @@ from pace.contracts.research.memory import (
     prepare_delta_payload,
     read_json,
 )
+from pace.contracts.research.progress import PROGRESS_OUTCOMES, author_progress
 from pace.runtime.json_values import as_dict
 from pace.runtime.prompts import standard_workflow, render_prompt_template, standard_research
 from pace.runtime.schema import closed_object
@@ -476,12 +477,15 @@ def _candidate_progress(root, result_ref, context, route, original, applications
         applications=applications if passed else ())
 
 
-def _closing_progress(root, original):
+def _closing_progress(root, original, progress_by_ref):
+    progress = author_progress(progress_by_ref.get(original))
+    if progress:
+        return progress["outcome"], progress["summary"]
     from pace.contracts.research.memory import public_file
 
     paragraph = public_file(root, original).read_text().rstrip().rsplit("\n\n", 1)[-1]
     outcome, sep, summary = paragraph.partition(": ")
-    if sep and summary.strip() and outcome in {"LOCAL_RESULT", "METHOD_OBSTRUCTION"}:
+    if sep and summary.strip() and outcome in PROGRESS_OUTCOMES:
         return outcome, summary
     return None
 
@@ -490,6 +494,7 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
     """Record one unambiguous author handoff through the usual memory receipt."""
     folder = Path(result_ref).parent
     original = result["deliverable_ref"]
+    progress_by_ref = result.get("progress_by_ref", {})
     handoff_note = ""
     sources = []
     if result["agent_id"] == "prover":
@@ -518,7 +523,7 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
                     return None  # Several originals can require interpretation.
             elif purpose in {"APPLY_EXISTING", "REASSESS"} or any(o != "target" for o in eligible):
                 return None  # Preserve a commissioned applicability judgment.
-        outcome, summary = (_closing_progress(root, refs[0]) if len(refs) == 1 else None) or (
+        outcome, summary = (_closing_progress(root, refs[0], progress_by_ref) if len(refs) == 1 else None) or (
             "LOCAL_RESULT", "RCI submitted its original argument for independent review.",
         )
         return _save_direct_progress(root, result_ref, context, refs[-1], outcome, summary,
@@ -556,7 +561,7 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
         return None
     # Retain an explicit result or obstruction when supplied. An ordinary
     # single manuscript otherwise carries only a neutral delivery record.
-    progress = _closing_progress(root, original)
+    progress = _closing_progress(root, original, progress_by_ref)
     if progress:
         outcome, summary = progress
     else:

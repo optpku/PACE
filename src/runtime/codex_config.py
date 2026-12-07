@@ -76,7 +76,7 @@ def check_codex_isolation(executable: str) -> dict[str, Any]:
 
 @contextmanager
 def isolated_codex_environment(
-    environment: dict[str, str], directory: Path
+    environment: dict[str, str], directory: Path, *, reuse_auth: bool = True
 ) -> Iterator[dict[str, str]]:
     """Reuse only authentication in the selected Codex configuration home."""
     source = Path(environment.get("CODEX_HOME") or Path.home() / ".codex")
@@ -84,7 +84,7 @@ def isolated_codex_environment(
     authentication = source / "auth.json"
     local = directory / "auth.json"
     with _AUTH_LOCK:
-        original = authentication.read_bytes() if authentication.is_file() else None
+        original = authentication.read_bytes() if reuse_auth and authentication.is_file() else None
         if original is not None:
             try:
                 local.symlink_to(authentication.resolve())

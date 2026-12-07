@@ -6,4 +6,4 @@ Read the assigned mechanism and the evidence for its obstacle first. Consult the
 
 Write the argument once in mechanism.md. Use SUBMIT_MECHANISM for a checkable local result or a resolution of the candidate that is ready for independent review. Use PROPOSE_MECHANISM when the next step needs Critic judgment. A separate finding is for a distinct argument. Cite any sibling lemma used. Leave unresolved mechanisms to Critic when repair or a route decision needs mathematical judgment.
 
-For an ordinary handoff, finish the original with LOCAL_RESULT: and the next step, or METHOD_OBSTRUCTION: and a reopening condition. Use change.md only when the change has no original of its own.
+For an ordinary handoff, set `progress.outcome` to `LOCAL_RESULT` or `METHOD_OBSTRUCTION`. In `progress.summary`, give the result and next step or the obstacle and reopening condition. Use `change.md` when the change has no original of its own.

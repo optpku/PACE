@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import NotRequired, TypedDict
 
-from pace.artifacts.calls import attempt_directory
+from pace.artifacts.calls import attempt_directory, call_directory
 from pace.artifacts.events import (
     append_event,
     record_transport_attempt_finished,
@@ -849,7 +849,7 @@ class ChatCompletionsLLM(CodexLLM):
                 *tools.archives,
                 *ledger_context.get("protected_input_refs", ()),
             ),
-            directory,
+            call_directory(root, ledger_context["call_ref"]),
         )
         protection.arm()
         requests = 0

@@ -11,7 +11,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Iterable
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, TextIO, Union
@@ -42,6 +42,8 @@ from pace.runtime.codex_config import (
 )
 from pace.runtime.json_values import decode_structured_fields, load_model_json, unwrap_json_response
 from pace.runtime.processes import run_owned_process
+from pace.runtime.landlock_exec import SETUP_FAILED as ROLE_SANDBOX_SETUP_FAILED
+from pace.runtime.role_isolation import BLIND_PROBE_ROLES, ISOLATED_ROLES, RoleView, readable_role_ref
 from pace.runtime.schema import validate_json_instance
 
 RETRY_DETERMINISTIC_HOST = "DETERMINISTIC_HOST_CONTRACT"
@@ -381,6 +383,7 @@ class CodexLLM:
         resolved = workdir.resolve()
         call_id = str(ledger_context["call_id"])
         role = str(ledger_context.get("role") or "model_call")
+        isolated_role = role.upper() in ISOLATED_ROLES
         stage = str(ledger_context.get("stage") or call_name)
         record_ref = str(ledger_context["call_ref"])
         invocation_dir = call_directory(resolved, record_ref)
@@ -396,6 +399,11 @@ class CodexLLM:
         agent_home = Path(record["agent_home"]) if record["agent_home"] else None
         director = agent_home is not None and role.upper() == DIRECTOR_ROLE
         recovering_director = director and recover_director_session(resolved, agent_home)
+        input_refs = tuple(ledger_context.get("input_refs", ()))
+        archive_refs = tuple(ledger_context.get("archive_refs", ()))
+        if isolated_role:
+            input_refs = tuple(ref for ref in input_refs if readable_role_ref(role.upper(), Path(ref)))
+            archive_refs = tuple(ref for ref in archive_refs if readable_role_ref(role.upper(), Path(ref)))
         prompt_file = resolved / record["prompt_ref"]
         schema_file = None
         if output_schema is not None:
@@ -413,14 +421,14 @@ class CodexLLM:
                 prompt_file=prompt_file,
                 input_refs=(
                     ref
-                    for ref in ledger_context.get("input_refs", ())
-                    if agent_home is None
+                    for ref in input_refs
+                    if isolated_role or agent_home is None
                     or not is_prompt_resource(resolved / ref, workdir=resolved)
                 ),
                 output_schema_file=schema_file,
                 role=role,
                 read_scope=str(ledger_context.get("read_scope") or ""),
-                archive_refs=ledger_context.get("archive_refs", ()),
+                archive_refs=archive_refs,
                 output_refs=ledger_context.get("output_refs", ()),
                 output_dirs=ledger_context.get("output_dirs", ()),
             )
@@ -486,7 +494,8 @@ class CodexLLM:
             stdout_path = attempt_dir / "stdout.jsonl"
             stderr_path = attempt_dir / "stderr.txt"
             thread_id = (
-                native_thread(resolved, resolved / record_ref) if agent_home else ""
+                native_thread(resolved, resolved / record_ref)
+                if agent_home and not isolated_role else ""
             )
             attempt_instruction = instruction
             if recovering_director and not thread_id and director_context:
@@ -528,7 +537,7 @@ class CodexLLM:
                     str(response_file),
                 ]
             )
-            if agent_home is None:
+            if agent_home is None or isolated_role:
                 cmd.append("--ephemeral")
             if not thread_id:
                 cmd.extend(["--skip-git-repo-check", "-C", str(resolved)])
@@ -543,10 +552,30 @@ class CodexLLM:
                 attempt_index=attempt,
                 artifact_dir=attempt_dir,
             )
+            attempt_resources = ExitStack()
             budget_limited = False
+            view = None
             try:
                 protection.check(attempt_dir)
                 protection.arm()
+                if isolated_role:
+                    temporary = Path(attempt_resources.enter_context(
+                        tempfile.TemporaryDirectory(prefix="pace-role-")
+                    ))
+                    view = RoleView(
+                        temporary, workdir=resolved, role=role.upper(),
+                        inputs=(*input_refs, *archive_refs),
+                        outputs=ledger_context.get("output_refs", ()),
+                        output_dirs=ledger_context.get("output_dirs", ()),
+                        protocol_files=(prompt_file, schema_file) if schema_file else (prompt_file,),
+                    )
+                    cmd[cmd.index("-o") + 1] = str(view.response)
+                    cmd[cmd.index("-C") + 1] = str(view.root)
+                    attempt_instruction = view.rebase(attempt_instruction) + (
+                        f"\nFor computation, use the private scratch directory `{view.scratch}`. "
+                        "Use workspace-relative paths when referring to the task's artifacts."
+                    )
+                    _write_text_atomic(attempt_dir / "instruction.md", attempt_instruction)
                 # Child output goes directly to disk, including when it times
                 # out or the Host is interrupted before communicate returns.
                 with (
@@ -564,27 +593,35 @@ class CodexLLM:
                         config_root.mkdir(parents=True, exist_ok=True)
                         home_context = (
                             nullcontext(agent_home)
-                            if agent_home
+                            if agent_home and not isolated_role
                             else tempfile.TemporaryDirectory(
                                 prefix="pace-call-", dir=config_root
                             )
                         )
                         with home_context as config_home:
+                            config_home = Path(config_home)
+                            if view and agent_home:
+                                role_doc = (agent_home / "AGENTS.md").read_text(encoding="utf-8")
+                                (config_home / "AGENTS.md").write_text(view.rebase(role_doc), encoding="utf-8")
                             with isolated_codex_environment(
-                                environment, Path(config_home)
+                                environment, config_home,
+                                reuse_auth=not (view and environment.get("NL_PROOF_CODEX_AUTH_MODE") == "api_key"),
                             ) as isolated_env:
                                 remaining = None if deadline is None else deadline - time.monotonic()
                                 budget_limited = remaining is not None and (timeout is None or remaining <= timeout)
                                 if budget_limited and remaining <= 0:
                                     raise subprocess.TimeoutExpired(cmd, 0)
+                                launch, launch_env = (view.command(cmd, isolated_env, home=config_home)
+                                                      if view else (cmd, isolated_env))
                                 process = _run_cli_process(
-                                    cmd,
-                                    cwd=resolved,
-                                    env=isolated_env,
+                                    launch,
+                                    cwd=view.root if view else resolved,
+                                    env=launch_env,
                                     input=attempt_instruction,
                                     stdout=stdout,
                                     stderr=stderr,
                                     timeout=remaining if budget_limited else timeout,
+                                    **({"workdir": resolved} if view else {}),
                                 )
                     except (KeyboardInterrupt, SystemExit):
                         was_cancelled = True
@@ -600,7 +637,7 @@ class CodexLLM:
                                 exc_info=True,
                             )
                         finally:
-                            if agent_home is not None:
+                            if agent_home is not None and not view:
                                 record_native_session(
                                     home=agent_home,
                                     role=role,
@@ -626,6 +663,43 @@ class CodexLLM:
                                     "Could not persist transport timing",
                                     exc_info=True,
                                 )
+                if view:
+                    if process.returncode == ROLE_SANDBOX_SETUP_FAILED:
+                        raise PermissionError(stderr_path.read_text(encoding="utf-8").strip())
+                    response = view.read_response()
+                    if response:
+                        _write_text_atomic(response_file, response)
+                completed = subprocess.CompletedProcess(
+                    cmd,
+                    process.returncode,
+                    stdout_path.read_text(encoding="utf-8", errors="replace"),
+                    stderr_path.read_text(encoding="utf-8", errors="replace"),
+                )
+                timeline = reduce_codex_event_timeline(completed.stdout)
+                response = (
+                    response_file.read_text(encoding="utf-8").strip()
+                    if response_file.is_file()
+                    else ""
+                )
+                response_source = "response.txt" if response else ""
+                if not response and timeline.assistant_message:
+                    response = timeline.assistant_message.strip()
+                    response_source = "stdout.jsonl:agent_message"
+                    _write_text_atomic(response_file, response)
+                result = decide_transport_outcome(
+                    completed=completed,
+                    timeline=timeline,
+                    current_output_text=response,
+                    current_output_source=response_source,
+                    normalize_fields=ledger_context.get("normalize_fields", False),
+                    output_schema=output_schema,
+                    invocation_id=invocation_id,
+                    call_name=call_name,
+                    attempt_count=attempt,
+                    artifact_dir=attempt_dir,
+                )
+                if view and isinstance(result, TransportSuccess):
+                    view.publish()
             except (OSError, subprocess.TimeoutExpired, InputModifiedError) as exc:
                 missing = isinstance(exc, FileNotFoundError)
                 timed_out = isinstance(exc, subprocess.TimeoutExpired)
@@ -669,36 +743,8 @@ class CodexLLM:
                     artifact_dir=attempt_dir,
                     timed_out=timed_out,
                 )
-            else:
-                completed = subprocess.CompletedProcess(
-                    cmd,
-                    process.returncode,
-                    stdout_path.read_text(encoding="utf-8", errors="replace"),
-                    stderr_path.read_text(encoding="utf-8", errors="replace"),
-                )
-                timeline = reduce_codex_event_timeline(completed.stdout)
-                response = (
-                    response_file.read_text(encoding="utf-8").strip()
-                    if response_file.is_file()
-                    else ""
-                )
-                response_source = "response.txt" if response else ""
-                if not response and timeline.assistant_message:
-                    response = timeline.assistant_message.strip()
-                    response_source = "stdout.jsonl:agent_message"
-                    _write_text_atomic(response_file, response)
-                result = decide_transport_outcome(
-                    completed=completed,
-                    timeline=timeline,
-                    current_output_text=response,
-                    current_output_source=response_source,
-                    normalize_fields=ledger_context.get("normalize_fields", False),
-                    output_schema=output_schema,
-                    invocation_id=invocation_id,
-                    call_name=call_name,
-                    attempt_count=attempt,
-                    artifact_dir=attempt_dir,
-                )
+            finally:
+                attempt_resources.close()
             warnings = []
             if stderr_path.is_file():
                 for line in stderr_path.read_text(
@@ -777,7 +823,7 @@ class CodexLLM:
                 )
             ):
                 archived = []
-                for raw in ledger_context.get("output_refs", ()):
+                for raw in (() if isolated_role else ledger_context.get("output_refs", ())):
                     path = (resolved / raw).resolve()
                     if path.is_relative_to(resolved) and path.is_file():
                         destination = (
@@ -786,7 +832,7 @@ class CodexLLM:
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         path.replace(destination)
                         archived.append(str(destination.relative_to(resolved)))
-                for raw in ledger_context.get("output_dirs", ()):
+                for raw in (() if isolated_role else ledger_context.get("output_dirs", ())):
                     path = (resolved / raw).resolve()
                     if path.is_relative_to(resolved) and path.is_dir():
                         destination = (
@@ -817,6 +863,7 @@ def recover_pending_completion(
 ):
     """Reuse a completed Codex response when its Host died before semantic acceptance."""
     from pace.artifacts.workspace import path_has_symlink_component, stage_ref
+    from pace.runtime.input_protection import read_protected_snapshot
 
     root = Path(root).resolve()
     meta = metadata or {}
@@ -873,7 +920,7 @@ def recover_pending_completion(
         if not schema.is_file() or json.loads(schema.read_text()) != output_schema:
             return None
         manifest_path = directory / "protected_inputs/manifest.json"
-        if not manifest_path.is_file():
+        if not manifest_path.is_file() or path_has_symlink_component(root, manifest_path):
             return None
         manifest = json.loads(manifest_path.read_text())
         if manifest.get("status") != "CLOSED" or manifest.get("restored_paths"):
@@ -881,18 +928,17 @@ def recover_pending_completion(
         protected = set()
         for row in manifest["entries"]:
             original = Path(row["path"])
-            snapshot = manifest_path.parent / row["snapshot"]
             if (
                 not original.is_relative_to(root)
                 or ".." in original.parts
                 or path_has_symlink_component(root, original)
-                or not snapshot.is_relative_to(manifest_path.parent)
-                or ".." in snapshot.parts
-                or path_has_symlink_component(root, snapshot)
                 or not original.is_file()
-                or not snapshot.is_file()
-                or original.read_bytes() != snapshot.read_bytes()
             ):
+                return None
+            try:
+                if original.read_bytes() != read_protected_snapshot(root, manifest_path.parent, row):
+                    return None
+            except (OSError, ValueError, KeyError):
                 return None
             protected.add(original.relative_to(root).as_posix())
         if not protected.issuperset((*input_refs, record["prompt_ref"])):
@@ -1084,12 +1130,13 @@ def _run_cli_process(
     stdout: TextIO,
     stderr: TextIO,
     timeout: int | None,
+    workdir: Path | None = None,
 ) -> subprocess.CompletedProcess:
     # The CLI launcher spawns the model process and its tools. Killing only
     # the launcher leaves them running after a timeout or Host interruption.
     return run_owned_process(
         cmd,
-        workdir=cwd,
+        workdir=workdir or cwd,
         cwd=cwd,
         env=env,
         input=input,
@@ -1884,10 +1931,7 @@ def _build_file_driven_cli_instruction(
     # These phases must see only their independent statement view. The generic
     # workspace navigation below would invite reading reports and prior proofs,
     # even though the phase prompt explicitly excludes that evidence.
-    if role.upper() in {
-        "RCI_BLIND_PROVER_PROBE",
-        "RCI_REFUTE_PROVER_PROBE",
-    }:
+    if role.upper() in BLIND_PROBE_ROLES:
         base += (
             f"Read `{prompt_file}` for your statement-only probe task. "
             "For local workspace context, read only that prompt, the structured-output schema named below, "

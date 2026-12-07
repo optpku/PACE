@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pace.artifacts.results import cited_manuscripts
 from pace.artifacts.workspace import _write_json_atomic, is_rci_critic_material, work_ref
+from pace.contracts.research.progress import author_progress
 from pace.runtime.prompts import standard_workflow, render_prompt_template
 
 from .phase_runner import BudgetedPhaseRunner, RciBudgetExhausted, RciPhaseError
@@ -40,6 +41,7 @@ class RciPipeline:
         published = []
         evidence = []
         manuscripts = {}
+        progress_by_ref = {}
         critic_derivations = {}
         alternatives = list(related_candidate_refs)
         mechanisms = dict(mechanisms)
@@ -106,6 +108,8 @@ class RciPipeline:
             )
             published.extend(result.artifact_refs)
             payload = result.payload
+            if phase in AUTHORS and (progress := author_progress(payload.get("progress"))):
+                progress_by_ref[payload["change_ref"]] = progress
             originals = payload.get("manuscript_refs", ())
             for ref in originals:
                 manuscripts[ref] = payload.get("dependency_refs", [])
@@ -353,6 +357,7 @@ class RciPipeline:
                 "manuscript_dependencies": manuscripts,
                 "critic_derivations": critic_derivations,
                 "failure": failure,
+                **({"progress_by_ref": progress_by_ref} if progress_by_ref else {}),
                 **({"handoff_note": handoff_note} if handoff_note else {}),
             },
         )

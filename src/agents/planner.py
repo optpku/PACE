@@ -41,8 +41,10 @@ def build_prompt(
     base = read_json(workdir, frozen["route_context"]["ref"])["route"].get("ref", "") if frozen else ""
     # Frozen older work orders encoded the kind of REPLAN in their prose.
     scoped = scope_aware_dispatch(workdir)
-    local_revision = (decision.next_step_kind == "REVISE_ROUTE" if scoped
-                      else decision.prompt_brief.startswith("REVISE_ROUTE"))
+    purpose = decision.next_step_kind
+    local_revision = purpose == "REVISE_ROUTE" or (
+        purpose in ("", "REPLAN") and decision.prompt_brief.startswith("REVISE_ROUTE")
+    )
     if local_revision and base:
         extra_inputs = (base,)
         revision_ref = str(Path(output_ref).parent / "revision.json")

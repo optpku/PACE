@@ -25,7 +25,7 @@ from pace.orchestrator.writing.tasks import (
     settle_writing_call,
 )
 from pace.runtime.agent_environment import prepare_role_environment
-from pace.runtime.paper import build_paper
+from pace.runtime.paper import build_paper, paper_delivery_files, paper_delivery_path
 from pace.runtime.prompts import materialize_run_resources
 
 logger = logging.getLogger(__name__)
@@ -63,7 +63,7 @@ def paper_artifacts(root: Path, *, snapshots: bool = False) -> dict[str, str]:
     use_published = (
         not snapshots
         and published.is_file()
-        and (status == "COMPLETE" or not _built_pdf(published.parent))
+        and (status == "COMPLETE") == _nonempty_pdf(published.parent)
     )
     ref = PAPER_SOURCE_REF if use_published else draft
     source = root / ref
@@ -71,7 +71,7 @@ def paper_artifacts(root: Path, *, snapshots: bool = False) -> dict[str, str]:
     if source.with_name("references.bib").is_file():
         result["paper_bibliography"] = str(Path(ref).with_name("references.bib"))
     if status == "COMPLETE" and _built_pdf((root / draft).parent):
-        pdf_ref = ref if _built_pdf(source.parent) else draft
+        pdf_ref = ref if _nonempty_pdf(source.parent) else draft
         result["paper_pdf"] = str(Path(pdf_ref).with_suffix(".pdf"))
     if snapshots:
         result["paper_used_outline"] = state["outline_ref"]
@@ -362,17 +362,24 @@ class TheoryPaperWriter:
             build_paper(directory, workdir=self.workdir)
         state["paper_ref"] = source_ref
         destination = (self.workdir / PAPER_SOURCE_REF).parent
-        if _built_pdf(destination) and not _built_pdf(directory):
+        if _nonempty_pdf(destination) and not _built_pdf(directory):
+            # Remove obsolete diagnostic files from older reader bundles.
+            for path in destination.rglob("*"):
+                if path.is_file() and not paper_delivery_path(path.relative_to(destination)):
+                    path.unlink()
             return  # Keep the last successful reader bundle; the new source is in its attempt.
         if destination.exists():
             shutil.rmtree(destination)
-        shutil.copytree(directory, destination)
+        for source in paper_delivery_files(directory, include_pdf=_built_pdf(directory)):
+            target = destination / source.relative_to(directory)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
 
 
 def _built_pdf(directory: Path) -> bool:
+    return _nonempty_pdf(directory) and read_state(directory, "build.json").get("status") == "COMPLETE"
+
+
+def _nonempty_pdf(directory: Path) -> bool:
     pdf = directory / "main.pdf"
-    return (
-        pdf.is_file()
-        and pdf.stat().st_size > 0
-        and read_state(directory, "build.json").get("status") == "COMPLETE"
-    )
+    return pdf.is_file() and pdf.stat().st_size > 0

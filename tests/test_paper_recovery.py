@@ -39,8 +39,13 @@ def test_failed_second_pdf_preserves_new_source_and_resumes_math(
         calls.append(directory)
         status = "COMPLETE" if directory == run.path(old).parent else failure
         (directory / "build.json").write_text(json.dumps({"status": status}))
+        (directory / "build.log").write_text("private build diagnostic")
+        (directory / "main.aux").write_text("private cross-reference data")
         if status == "COMPLETE":
             (directory / "main.pdf").write_bytes(b"%PDF-1.4 old")
+            (directory / "references.bib").write_text("@article{ref,title={Test}}")
+            (directory / "figures").mkdir()
+            (directory / "figures/chart.svg").write_bytes(b"<svg/>")
         return {"status": status}
 
     monkeypatch.setattr(paper, "build_paper", build)
@@ -54,6 +59,11 @@ def test_failed_second_pdf_preserves_new_source_and_resumes_math(
         select_writing_task(run.root, "paper", state_ref)
         assert writer.update()
     assert run.path(paper.PAPER_SOURCE_REF).read_text() == "Old manuscript"
+    public = run.path(paper.PAPER_SOURCE_REF).parent
+    assert {file.relative_to(public).as_posix() for file in public.rglob("*") if file.is_file()} == {
+        "main.tex", "main.pdf", "references.bib", "figures/chart.svg",
+    }
+    assert run.path(old).with_name("build.log").read_text() == "private build diagnostic"
     assert paper.paper_artifacts(run.root) == {"paper_source": new}
     assert "paper_pdf" not in paper.paper_artifacts(run.root, snapshots=True)
     assert not pending_writing_request(run.root)
@@ -69,6 +79,39 @@ def test_failed_second_pdf_preserves_new_source_and_resumes_math(
     # Losing the latest build receipt is an interrupted delivery.
     run.path(new).with_name("build.json").unlink()
     assert pending_writing_request(run.root)["action"] == "paper"
+
+
+def test_build_records_final_reference_diagnostics_without_rejecting_pdf(tmp_path, monkeypatch):
+    source = tmp_path / "paper"
+    source.mkdir()
+    (source / "main.tex").write_text("Draft")
+    (source / "main.log").write_text("LaTeX Warning: Reference `stale' undefined.")
+    fake_latexmk(tmp_path, monkeypatch, r"""
+import sys
+from pathlib import Path
+
+outdir = Path(next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("-outdir=")))
+print("LaTeX Warning: Reference `first-pass-only' undefined.")
+(outdir / "main.log").write_text(
+    "Package natbib Warning: Citation `missing-cite' on page 1 undefined on input line 7.\n"
+    "LaTeX Warning: Reference `eq:missing' on page 1 undefined on input line 8.\n"
+    "LaTeX Warning: Reference `eq:missing' undefined.\n"
+    "LaTeX Warning: There were undefined references.\n"
+    "LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.\n"
+)
+(outdir / "main.pdf").write_bytes(b"%PDF-current")
+""")
+    receipt = compiler.build_paper(source)
+    assert receipt["status"] == "COMPLETE"
+    assert receipt["diagnostics"] == {
+        "undefined_citations": ["missing-cite"],
+        "undefined_references": ["eq:missing"],
+        "cross_reference_warnings": ["There were undefined references", "Label(s) may have changed",
+                                     "Rerun to get cross-references right"],
+        "counts": {"undefined_citations": 1, "undefined_references": 1, "cross_reference_warnings": 3},
+    }
+    assert json.loads((source / "build.json").read_text()) == receipt
+    assert (source / "main.pdf").read_bytes() == b"%PDF-current"
 
 
 def fake_latexmk(tmp_path, monkeypatch, body):

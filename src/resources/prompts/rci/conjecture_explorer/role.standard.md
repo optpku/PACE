@@ -8,7 +8,7 @@ A new or revised conjecture belongs in a self-contained `candidate.md`. A blind 
 
 Write `change.md` for a new inference or obstacle with no other original, or to distinguish several submitted originals. A new candidate or a single standalone handoff manuscript can serve as its own change record. Establish any necessary Critic inference in the mathematical original.
 
-For a routine handoff with no manuscript for review, end the change record with
-`LOCAL_RESULT: <result and next step>` or `METHOD_OBSTRUCTION: <obstacle and
-reopening condition>` as its own paragraph. Leave assessments and multiple
-candidate decisions to Reporter.
+For a routine handoff, set `progress.outcome` to `LOCAL_RESULT` or
+`METHOD_OBSTRUCTION`. In `progress.summary`, give the result and next step or
+the obstacle and reopening condition. Leave assessments and multiple candidate
+decisions to Reporter.
