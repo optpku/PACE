@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 from pace.artifacts.workspace import (
     _write_json_atomic,
@@ -37,12 +41,26 @@ _ROLE_PATHS = {
     "RCI_BLIND_PROVER_PROBE": "rci/blind_prover_probe",
     "RCI_REFUTE_PROVER_PROBE": "rci/refute_prover_probe",
 }
+DIRECTOR_ROLE = "GLOBAL_RESEARCH_DIRECTOR"
+_PARALLEL_SLOT: ContextVar[int | None] = ContextVar("pace_parallel_slot", default=None)
 
 
-def role_home(
+@contextmanager
+def parallel_role_slot(round_index: int):
+    token = _PARALLEL_SLOT.set(round_index)
+    try:
+        yield
+    finally:
+        _PARALLEL_SLOT.reset(token)
+
+
+def in_parallel_role_slot() -> bool:
+    return _PARALLEL_SLOT.get() is not None
+
+
+def _role_template(
     workdir: Path, role: str, *, environment_root: Path | None = None
 ) -> Path | None:
-    """Resolve a role's fixed environment; utility calls have no role home."""
     definition = _ROLE_PATHS.get(role.upper())
     if definition is None:
         return None
@@ -51,6 +69,17 @@ def role_home(
         os.environ.get("PACE_CODEX_ENV_ROOT", root.parent / ".nl-proof-acp")
     )
     return environment_root / "runs" / root.name / current_turn(root) / definition
+
+
+def role_home(
+    workdir: Path, role: str, *, environment_root: Path | None = None
+) -> Path | None:
+    """Keep each parallel reservation in its own native configuration home."""
+    base = _role_template(workdir, role, environment_root=environment_root)
+    slot = _PARALLEL_SLOT.get()
+    if base is not None and slot is not None and role.upper() != DIRECTOR_ROLE:
+        return base / f"slot-{slot:04d}"
+    return base
 
 
 def prepare_role_environment(workdir: Path, role: str, *, instructions: str) -> None:
@@ -69,21 +98,63 @@ def director_thread(home: Path) -> str:
     )
 
 
+def archive_director_session(home: Path) -> bool:
+    """Retire the current native thread while retaining its original receipt."""
+    path = home / "session.json"
+    if not path.is_file():
+        return False
+    path.replace(home / f"session.context-overflow.{uuid4().hex}.json")
+    return True
+
+
+def recover_director_session(workdir: Path, home: Path) -> bool:
+    """Discard an overflowed thread from a previous Host invocation."""
+    from pace.artifacts.events import read_events
+
+    path = home / "session.json"
+    if not path.is_file():
+        return False
+    for event in reversed(read_events(workdir)):
+        if (
+            event["event_kind"] == "TRANSPORT_ATTEMPT_FINISHED"
+            and str(event.get("role", "")).upper() == DIRECTOR_ROLE
+        ):
+            # A newer thread may have started without a terminal event yet.
+            return (
+                event.get("error_code") == "context_overflow"
+                and path.stat().st_mtime <= datetime.fromisoformat(event["timestamp"]).timestamp()
+                and archive_director_session(home)
+            )
+    return False
+
+
 def resumed_call(workdir: Path, record: dict) -> dict | None:
     """Read the caller-selected conversation, bound to the same task and role."""
     ref = record.get("resume_from_call_ref")
     if not ref:
         return None
     previous = json.loads((workdir / ref).read_text(encoding="utf-8"))
-    for key in ("role", "task_id", "stage_ref", "agent_home"):
+    for key in ("role", "task_id", "stage_ref"):
         if previous[key] != record[key]:
             raise ValueError(f"session continuation changed {key}")
+    if previous["agent_home"] != record["agent_home"]:
+        template = _role_template(workdir, record["role"])
+        if (
+            in_parallel_role_slot()
+            and template is not None
+            and previous["agent_home"] == str(template)
+            and record["agent_home"] == str(role_home(workdir, record["role"]))
+        ):
+            # Older batch reservations shared the role template's session.
+            # Continue from saved artifacts in this slot's own native thread.
+            return None
+        raise ValueError("session continuation changed agent_home")
     return previous
 
 
 def native_thread(workdir: Path, record_path: Path) -> str:
     record = json.loads(record_path.read_text(encoding="utf-8"))
-    if record["role"].upper() == "GLOBAL_RESEARCH_DIRECTOR":
+    if record["role"].upper() == DIRECTOR_ROLE:
         return director_thread(Path(record["agent_home"]))
     # An internal retry continues this logical call, never the role's last call.
     while not record["thread_id"]:
@@ -112,7 +183,7 @@ def record_native_session(
         thread_id = event["thread_id"]
         if expected_thread_id and thread_id != expected_thread_id:
             raise ValueError("resumed a different native session")
-        if role.upper() == "GLOBAL_RESEARCH_DIRECTOR":
+        if role.upper() == DIRECTOR_ROLE:
             _write_json_atomic(home / "session.json", {"thread_id": thread_id})
         record = json.loads(record_path.read_text(encoding="utf-8"))
         record.update(thread_id=thread_id)
@@ -125,5 +196,10 @@ def call_environment(workdir: Path, role: str, metadata: dict | None = None) -> 
     values = dict(metadata or {})
     if not values.get("agent_home"):
         home = role_home(workdir, role)
+        if home is not None and in_parallel_role_slot():
+            instructions = home / "AGENTS.md"
+            template = _role_template(workdir, role) / "AGENTS.md"
+            if instructions != template and not instructions.is_file():
+                _write_text_atomic(instructions, template.read_text(encoding="utf-8"))
         values["agent_home"] = str(home) if home else ""
     return values

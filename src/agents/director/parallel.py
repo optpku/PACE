@@ -22,6 +22,7 @@ from pace.agents.director.state import (
 from pace.artifacts.workspace import _write_json_atomic as _write_json
 from pace.contracts.research.director_protocol import DIRECTOR_PROTOCOL_SCHEMA_VERSION
 from pace.contracts.research.memory import binding, check_binding
+from pace.runtime.agent_environment import parallel_role_slot
 from pace.runtime.processes import cancellable_model_calls
 
 
@@ -206,6 +207,10 @@ def run_batch(engine, state, *, control_context):
     )
     # Reservations were committed before any worker starts. Recovered workers
     # consume the same slots and keep their already committed handoffs.
+    def execute(task, index):
+        with parallel_role_slot(index):
+            return _execute(engine, snapshot, task, index, first, control_context)
+
     with cancellable_model_calls(engine.workdir) as calls:
         with ThreadPoolExecutor(
             max_workers=2, thread_name_prefix="director-task"
@@ -213,17 +218,7 @@ def run_batch(engine, state, *, control_context):
             futures = []
             try:
                 for i, task in enumerate(tasks):
-                    futures.append(
-                        pool.submit(
-                            _execute,
-                            engine,
-                            snapshot,
-                            task,
-                            first + i,
-                            first,
-                            control_context,
-                        )
-                    )
+                    futures.append(pool.submit(execute, task, first + i))
                 results = [future.result() for future in futures]
             except (KeyboardInterrupt, SystemExit):
                 # ThreadPoolExecutor.__exit__ waits for running workers. Stop

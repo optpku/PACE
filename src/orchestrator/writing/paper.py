@@ -31,6 +31,7 @@ from pace.runtime.prompts import materialize_run_resources
 logger = logging.getLogger(__name__)
 PAPER_OUTLINE_REF = "results/paper_outline.md"
 PAPER_SOURCE_REF = "results/paper/main.tex"
+TERMINAL_PDF_FAILURES = frozenset({"FAILED", "UNAVAILABLE"})
 
 
 def paper_outline_state_ref(root: Path) -> str:
@@ -50,26 +51,28 @@ def paper_outline_artifacts(root: Path, *, snapshots: bool = False) -> dict[str,
 
 
 def paper_artifacts(root: Path, *, snapshots: bool = False) -> dict[str, str]:
+    root = Path(root)
     state = read_state(root, paper_state_ref(root))
-    if not state.get("paper_ref"):
+    draft = state.get("paper_ref")
+    if not draft or not (root / draft).is_file():
         return {}
-    status = (
-        read_state(root, state["build_ref"]).get("status")
-        if state.get("build_ref")
-        else None
+    status = _paper_build_status(root, state, draft)
+    published = root / PAPER_SOURCE_REF
+    # The reading view can still contain a previous successful bundle. Use
+    # this draft's source and receipt whenever that bundle was retained.
+    use_published = (
+        not snapshots
+        and published.is_file()
+        and (status == "COMPLETE" or not _built_pdf(published.parent))
     )
-    retained_previous_pdf = status != "COMPLETE" and _built_pdf(
-        (root / PAPER_SOURCE_REF).parent
-    )
-    ref = state["paper_ref"] if snapshots or retained_previous_pdf else PAPER_SOURCE_REF
-    source = Path(root) / ref
-    if not source.is_file():
-        return {}
+    ref = PAPER_SOURCE_REF if use_published else draft
+    source = root / ref
     result = {"paper_source": ref}
     if source.with_name("references.bib").is_file():
         result["paper_bibliography"] = str(Path(ref).with_name("references.bib"))
-    if status == "COMPLETE" and source.with_suffix(".pdf").is_file():
-        result["paper_pdf"] = str(Path(ref).with_suffix(".pdf"))
+    if status == "COMPLETE" and _built_pdf((root / draft).parent):
+        pdf_ref = ref if _built_pdf(source.parent) else draft
+        result["paper_pdf"] = str(Path(pdf_ref).with_suffix(".pdf"))
     if snapshots:
         result["paper_used_outline"] = state["outline_ref"]
     return result
@@ -77,11 +80,13 @@ def paper_artifacts(root: Path, *, snapshots: bool = False) -> dict[str, str]:
 
 def paper_build_status(root: Path) -> str:
     state = read_state(root, paper_state_ref(root))
-    return (
-        read_state(root, state["build_ref"]).get("status", "")
-        if state.get("build_ref")
-        else ""
-    )
+    return _paper_build_status(root, state, state.get("paper_ref"))
+
+
+def _paper_build_status(root: Path, state: dict[str, Any], source_ref: str | None) -> str:
+    if not source_ref or state.get("build_ref") != str(Path(source_ref).with_name("build.json")):
+        return ""
+    return read_state(root, state["build_ref"]).get("status", "")
 
 
 class TheoryPaperWriter:
@@ -187,8 +192,9 @@ class TheoryPaperWriter:
         if not outline and (
             source_ref := state.get("accepted_source_ref") or state.get("paper_ref")
         ):
-            if state.get("accepted_source_ref") or "paper_pdf" not in paper_artifacts(
-                self.workdir
+            if state.get("accepted_source_ref") or (
+                _paper_build_status(self.workdir, state, source_ref) not in TERMINAL_PDF_FAILURES
+                and "paper_pdf" not in paper_artifacts(self.workdir)
             ):
                 settle_writing_call(self.workdir, state)
                 self._build_delivery(source_ref, state)
@@ -349,8 +355,11 @@ class TheoryPaperWriter:
             (self.workdir / build_ref).unlink(missing_ok=True)
             state["build_ref"] = build_ref
             _write_json_atomic(self.workdir / paper_state_ref(self.workdir), state)
-        if not _built_pdf(directory):
-            build_paper(directory)
+        if (
+            _paper_build_status(self.workdir, state, source_ref) not in TERMINAL_PDF_FAILURES
+            and not _built_pdf(directory)
+        ):
+            build_paper(directory, workdir=self.workdir)
         state["paper_ref"] = source_ref
         destination = (self.workdir / PAPER_SOURCE_REF).parent
         if _built_pdf(destination) and not _built_pdf(directory):

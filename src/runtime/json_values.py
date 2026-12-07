@@ -8,7 +8,31 @@ from __future__ import annotations
 
 import json
 import re
+from string import hexdigits
 from typing import Any
+
+
+# TeX control words whose initial letter is also a JSON escape. Match the
+# whole word so an ordinary \n followed by prose is still a newline.
+_TEX_ESCAPE_WORDS = frozenset("""
+bar baselineskip begin beta bf bibitem bibliography big bigcap bigcup
+bigg biggl biggm biggr bigl bigm bigoplus bigotimes bigr bigsqcup
+biguplus bigvee bigwedge binom boldsymbol boxed breve
+fbox flat forall frac framebox
+nabla natural neg neq ne newcommand newenvironment newtheorem ni nmid
+noindent nonumber not notin notag nparallel nsubseteq nsupseteq nu
+raggedleft raggedright raisebox rangle rbrace rbrack rceil reflabel
+ref relax renewcommand require rf rfloor rho right rightarrow rightarrowtail
+rightharpoondown rightharpoonup rightleftharpoons ring rlap rm roman
+root rule
+tag tan tanh tau tbinom text textbf textcolor textit textnormal textrm
+textsc textsf textsl textstyle texttt textup tfrac therefore theta
+thickapprox thinspace tilde times tiny to top triangle triangleleft
+triangleright twoheadrightarrow
+underbrace underleftarrow underline underrightarrow underset
+unlhd unrhd uparrow updownarrow uplus upsilon url usepackage
+""".split())
+_CONTROL_WORD = re.compile(r"[A-Za-z]+")
 
 
 def unwrap_json_response(text: str) -> str:
@@ -21,39 +45,46 @@ def unwrap_json_response(text: str) -> str:
 
 
 def load_model_json(text: str) -> tuple[Any, tuple[int, ...]]:
-    """Decode JSON, preserving unsupported string escapes as literal slashes.
+    r"""Decode model JSON without silently turning TeX commands into controls.
 
-    Valid JSON is unchanged. Only an Invalid-escape failure permits this
-    encoding correction; structure, keys, values and routing actions are never
-    inferred. The caller still validates the complete decoded schema.
+    A bare control word that is also a known TeX command (such as \nabla) is
+    ambiguous in JSON; models must use an explicit Unicode escape for a
+    control character followed by that exact suffix. Already escaped slashes
+    and well-formed Unicode escapes pass through unchanged.
     """
-    try:
-        return json.loads(text), ()
-    except json.JSONDecodeError as original:
-        if original.msg != "Invalid \\escape":
-            raise
-        output, positions = [], []
-        in_string, index = False, 0
-        while index < len(text):
-            char = text[index]
-            if char == '"':
-                in_string = not in_string
-            if in_string and char == "\\" and index + 1 < len(text):
-                following = text[index + 1]
-                if following in '"\\/bfnrtu':
-                    output.append(text[index:index + 2])
-                    index += 2
+    output, positions = [], []
+    in_string, index = False, 0
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            in_string = not in_string
+        if in_string and char == "\\" and index + 1 < len(text):
+            following = text[index + 1]
+            if following == "u":
+                digits = text[index + 2:index + 6]
+                if len(digits) == 4 and all(digit in hexdigits for digit in digits):
+                    output.append(text[index:index + 6])
+                    index += 6
                     continue
+            word = _CONTROL_WORD.match(text, index + 1) if following in "bfnrtu" else None
+            if (word and word[0] in _TEX_ESCAPE_WORDS) or following not in '"\\/bfnrtu':
                 output.append("\\")
                 positions.append(index)
-            output.append(char)
-            index += 1
+            # Consume the escaped character as part of the token. In
+            # particular, an escaped quote must not toggle string state.
+            output.append(text[index:index + 2])
+            index += 2
+            continue
+        output.append(char)
+        index += 1
+    try:
+        return json.loads("".join(output) if positions else text), tuple(positions)
+    except json.JSONDecodeError:
         if not positions:
-            raise original
-        try:
-            return json.loads("".join(output)), tuple(positions)
-        except json.JSONDecodeError:
-            raise original from None
+            raise
+        # Preserve the location and type of syntax errors in the original.
+        json.loads(text)
+        raise
 
 
 def decode_structured_fields(value: Any, schema: dict) -> tuple[Any, list[str]]:

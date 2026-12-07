@@ -5,10 +5,14 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+_AUTH_LOCK = threading.RLock()
 
 
 def isolated_codex_args(workdir: Path, *, agent_home: Path | None = None) -> list[str]:
@@ -78,30 +82,36 @@ def isolated_codex_environment(
     source = Path(environment.get("CODEX_HOME") or Path.home() / ".codex")
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     authentication = source / "auth.json"
-    original = authentication.read_bytes() if authentication.is_file() else None
     local = directory / "auth.json"
-    if original is not None:
-        try:
-            local.symlink_to(authentication.resolve())
-        except FileExistsError:
-            # Persistent role homes already have the shared authentication link.
-            pass
+    with _AUTH_LOCK:
+        original = authentication.read_bytes() if authentication.is_file() else None
+        if original is not None:
+            try:
+                local.symlink_to(authentication.resolve())
+            except FileExistsError:
+                # Persistent role homes already have the shared authentication link.
+                pass
     try:
         yield {**environment, "CODEX_HOME": str(directory)}
     finally:
         # Some CLI versions replace auth.json atomically, replacing the symlink.
         # Preserve a normal credential refresh without overwriting a newer login.
-        if original is not None and local.is_file() and not local.is_symlink():
-            refreshed = local.read_bytes()
-            if refreshed != original and authentication.read_bytes() == original:
-                temporary = authentication.with_name(f".pace-auth-{directory.name}.tmp")
-                try:
-                    with temporary.open("xb") as stream:
-                        os.chmod(temporary, 0o600)
-                        stream.write(refreshed)
-                    os.replace(temporary, authentication)
-                finally:
-                    temporary.unlink(missing_ok=True)
+        with _AUTH_LOCK:
+            if original is not None and local.is_file() and not local.is_symlink():
+                refreshed = local.read_bytes()
+                if (
+                    refreshed != original
+                    and authentication.is_file()
+                    and authentication.read_bytes() == original
+                ):
+                    fd, name = tempfile.mkstemp(prefix=".pace-auth-", dir=source)
+                    temporary = Path(name)
+                    try:
+                        with os.fdopen(fd, "wb") as stream:
+                            stream.write(refreshed)
+                        temporary.replace(authentication)
+                    finally:
+                        temporary.unlink(missing_ok=True)
 
 
 def retry_codex_args() -> list[str]:

@@ -3,6 +3,8 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
+import os
+import threading
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -24,6 +26,7 @@ TERMINAL_OUTCOMES = {
     "ABORTED_BY_USER",
 }
 _READ_CACHE: dict[str, dict[str, Any]] = {}
+_READ_CACHE_LOCK = threading.RLock()
 _event_listener: Callable[[Path, str, dict[str, Any]], None] | None = None
 
 
@@ -103,29 +106,30 @@ def read_events(
     try:
         with path.open(encoding="utf-8") as stream:
             fcntl.flock(stream, fcntl.LOCK_SH)
-            stat = path.stat()
             key = str(path.resolve())
-            saved = _READ_CACHE.get(key, {})
-            if (
-                saved.get("inode") != stat.st_ino
-                or saved.get("offset", 0) > stat.st_size
-                or (
-                    saved.get("size") == stat.st_size
-                    and saved.get("mtime") != stat.st_mtime_ns
-                )
-            ):
-                saved = {}
-            stream.seek(saved.get("offset", 0))
-            content = stream.read()
-            complete = content[: content.rfind("\n") + 1] if "\n" in content else ""
-            rows = [*saved.get("rows", ()), *_decode_rows(complete)]
-            _READ_CACHE[key] = {
-                "inode": stat.st_ino,
-                "size": stat.st_size,
-                "mtime": stat.st_mtime_ns,
-                "offset": saved.get("offset", 0) + len(complete.encode("utf-8")),
-                "rows": rows,
-            }
+            with _READ_CACHE_LOCK:
+                stat = os.fstat(stream.fileno())
+                saved = _READ_CACHE.get(key, {})
+                if (
+                    saved.get("inode") != stat.st_ino
+                    or saved.get("offset", 0) > stat.st_size
+                    or (
+                        saved.get("size") == stat.st_size
+                        and saved.get("mtime") != stat.st_mtime_ns
+                    )
+                ):
+                    saved = {}
+                stream.seek(saved.get("offset", 0))
+                content = stream.read()
+                complete = content[: content.rfind("\n") + 1] if "\n" in content else ""
+                rows = [*saved.get("rows", ()), *_decode_rows(complete)]
+                _READ_CACHE[key] = {
+                    "inode": stat.st_ino,
+                    "size": stat.st_size,
+                    "mtime": stat.st_mtime_ns,
+                    "offset": saved.get("offset", 0) + len(complete.encode("utf-8")),
+                    "rows": rows,
+                }
     except FileNotFoundError:
         return []
     return [row for row in rows if row["sequence"] > after]

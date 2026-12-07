@@ -1,6 +1,7 @@
 """Record owned Host sessions and enforce soft budgets at dispatch boundaries."""
 
 import json
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -10,20 +11,24 @@ from pace.artifacts.workspace import _write_json_atomic, work_ref
 
 _ACTIVE = {}
 _MODEL_FAILURES = {}
+_SESSION_LOCK = threading.RLock()
 
 
 def model_failure(root: Path):
-    return _MODEL_FAILURES.get(str(root.resolve()))
+    with _SESSION_LOCK:
+        return _MODEL_FAILURES.get(str(root.resolve()))
 
 
 def record_model_failure(root: Path, error) -> None:
     """A terminal service failure ends this Host session's model dispatches."""
     key = str(root.resolve())
-    if key in _ACTIVE:
-        _MODEL_FAILURES.setdefault(key, error)
-        from pace.runtime.processes import cancel_model_calls
+    with _SESSION_LOCK:
+        if key not in _ACTIVE or key in _MODEL_FAILURES:
+            return
+        _MODEL_FAILURES[key] = error
+    from pace.runtime.processes import cancel_model_calls
 
-        cancel_model_calls(root)
+    cancel_model_calls(root)
 
 
 def saved_execution_config(root: Path, writing_request_ref: str = "") -> dict:
@@ -88,7 +93,8 @@ def run_session(root: Path, *, config=None, writing_request_ref: str = ""):
         for x in rows[:-1]
         if not x.get("writing_request_ref")
     )
-    _ACTIVE[str(root)] = (started, previous_math_time)
+    with _SESSION_LOCK:
+        _ACTIVE[str(root)] = (started, previous_math_time)
     try:
         yield
         failure = model_failure(root)
@@ -103,20 +109,23 @@ def run_session(root: Path, *, config=None, writing_request_ref: str = ""):
             raise failure from None
         raise
     finally:
-        for name, key in (
-            ("state/research_execution_policy.json", "policy"),
-            ("resources/manifest.json", "resources"),
-        ):
-            path = root / work_ref(root, name)
-            if path.is_file():
-                row[key] = json.loads(path.read_text(encoding="utf-8"))
-        row.update(
-            ended_at=datetime.now(timezone.utc).isoformat(),
-            elapsed_seconds=time.monotonic() - started,
-        )
-        _write_json_atomic(ref, rows)
-        _ACTIVE.pop(str(root), None)
-        _MODEL_FAILURES.pop(str(root), None)
+        try:
+            for name, key in (
+                ("state/research_execution_policy.json", "policy"),
+                ("resources/manifest.json", "resources"),
+            ):
+                path = root / work_ref(root, name)
+                if path.is_file():
+                    row[key] = json.loads(path.read_text(encoding="utf-8"))
+            row.update(
+                ended_at=datetime.now(timezone.utc).isoformat(),
+                elapsed_seconds=time.monotonic() - started,
+            )
+            _write_json_atomic(ref, rows)
+        finally:
+            with _SESSION_LOCK:
+                _ACTIVE.pop(str(root), None)
+                _MODEL_FAILURES.pop(str(root), None)
 
 
 def budget_exhausted(root: Path) -> str:
@@ -143,8 +152,10 @@ def budget_exhausted(root: Path) -> str:
             >= policy["max_calls"]
         ):
             return "TOTAL_CALL_BUDGET_EXHAUSTED"
-    if policy.get("max_seconds") and str(root) in _ACTIVE:
-        started, previous = _ACTIVE[str(root)]
+    with _SESSION_LOCK:
+        active = _ACTIVE.get(str(root))
+    if policy.get("max_seconds") and active:
+        started, previous = active
         if previous + time.monotonic() - started >= policy["max_seconds"]:
             return "ACTIVE_TIME_BUDGET_EXHAUSTED"
     return ""

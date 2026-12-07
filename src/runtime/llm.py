@@ -306,6 +306,7 @@ class CodexLLM:
         output_schema: dict[str, Any] | None,
         ledger_context: dict[str, Any],
     ) -> TransportResult:
+        from pace.runtime.agent_environment import in_parallel_role_slot
         from pace.runtime.sessions import model_failure, record_model_failure
 
         failure = model_failure(workdir)
@@ -354,6 +355,7 @@ class CodexLLM:
             isinstance(result, TransportFailure)
             and result.retry_class != RETRY_MODEL_REPRESENTATION
             and result.error_code != "interrupted"
+            and not (result.timed_out and in_parallel_role_slot())
             and not (result.error_code == CALL_BUDGET_EXHAUSTED and result.timed_out
                      and ledger_context.get("call_budget_seconds") is not None)
         ):
@@ -384,11 +386,16 @@ class CodexLLM:
         invocation_dir = call_directory(resolved, record_ref)
         record = json.loads((resolved / record_ref).read_text(encoding="utf-8"))
         from pace.runtime.agent_environment import (
+            DIRECTOR_ROLE,
+            archive_director_session,
             native_thread,
             record_native_session,
+            recover_director_session,
         )
 
         agent_home = Path(record["agent_home"]) if record["agent_home"] else None
+        director = agent_home is not None and role.upper() == DIRECTOR_ROLE
+        recovering_director = director and recover_director_session(resolved, agent_home)
         prompt_file = resolved / record["prompt_ref"]
         schema_file = None
         if output_schema is not None:
@@ -437,6 +444,13 @@ class CodexLLM:
             "failure, check the interpreter before reporting a missing dependency; "
             "do not install packages or change environments without task authorization.\n"
         )
+        director_context = tuple(
+            ref for ref in (
+                "memory/README.md",
+                work_ref(resolved, "state/director_state.json"),
+            )
+            if director and (resolved / ref).is_file()
+        )
         _write_text_atomic(invocation_dir / "instruction.md", instruction)
         invocation_id = uuid.uuid4().hex
         environment = {**os.environ, "NL_PROOF_CODEX_SESSION_ID": invocation_id}
@@ -455,6 +469,7 @@ class CodexLLM:
                 *ledger_context.get("input_refs", ()),
                 *ledger_context.get("archive_refs", ()),
                 *ledger_context.get("protected_input_refs", ()),
+                *director_context,
             ),
             invocation_dir,
         )
@@ -462,7 +477,10 @@ class CodexLLM:
         timeout = _timeout_from_env(self.timeout_seconds)
         allowance = ledger_context.get("call_budget_seconds")
         deadline = time.monotonic() + allowance if allowance is not None else None
-        for attempt in range(1, effective_max_retries + 2):
+        attempt = 0
+        director_restarted = False
+        while True:
+            attempt += 1
             attempt_dir = attempt_directory(resolved, record_ref, attempt)
             response_file = attempt_dir / "response.txt"
             stdout_path = attempt_dir / "stdout.jsonl"
@@ -470,6 +488,14 @@ class CodexLLM:
             thread_id = (
                 native_thread(resolved, resolved / record_ref) if agent_home else ""
             )
+            attempt_instruction = instruction
+            if recovering_director and not thread_id and director_context:
+                attempt_instruction += (
+                    "\nUse the following saved run files for the current Director decision.\n"
+                    + "\n".join(director_context)
+                    + "\n"
+                )
+                _write_text_atomic(attempt_dir / "instruction.md", attempt_instruction)
             cmd = [self.cli_path, "exec"]
             if thread_id:
                 cmd.extend(["resume", thread_id])
@@ -555,7 +581,7 @@ class CodexLLM:
                                     cmd,
                                     cwd=resolved,
                                     env=isolated_env,
-                                    input=instruction,
+                                    input=attempt_instruction,
                                     stdout=stdout,
                                     stderr=stderr,
                                     timeout=remaining if budget_limited else timeout,
@@ -735,10 +761,20 @@ class CodexLLM:
                 stage=stage,
                 attempt_index=attempt,
             )
+            restart_director = False
+            if director and isinstance(result, TransportFailure) and result.error_code == "context_overflow":
+                archive_director_session(agent_home)
+                restart_director = (
+                    bool(thread_id)
+                    and not director_restarted
+                    and (deadline is None or time.monotonic() < deadline)
+                )
             if (
                 isinstance(result, TransportFailure)
-                and result.retryable
-                and attempt <= effective_max_retries
+                and (
+                    restart_director
+                    or (result.retryable and attempt <= effective_max_retries + director_restarted)
+                )
             ):
                 archived = []
                 for raw in ledger_context.get("output_refs", ()):
@@ -765,13 +801,15 @@ class CodexLLM:
                         "\nPartial, unverified drafts from the preceding attempt:\n"
                         + "\n".join(archived)
                     )
+                if restart_director:
+                    director_restarted = recovering_director = True
+                    continue
                 delay = _retry_delay_seconds(attempt)
                 if deadline is not None:
                     delay = min(delay, max(0, deadline - time.monotonic()))
                 time.sleep(delay)
                 continue
             return result
-        raise AssertionError("transport retry loop terminated without a result")
 
 
 def recover_pending_completion(
@@ -1638,6 +1676,7 @@ def classify_model_error(
     ):
         return "model_not_found", RETRY_CONFIGURATION, False
     if code in {
+        "context_overflow",
         "context_length_exceeded",
         "context_window_exceeded",
         "prompt_too_long",

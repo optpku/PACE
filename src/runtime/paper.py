@@ -5,14 +5,17 @@ from __future__ import annotations
 import shutil
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 
 from pace.artifacts.workspace import _write_json_atomic, _write_text_atomic
+from pace.runtime.processes import run_owned_process
 
 
-def build_paper(directory: Path) -> dict[str, str]:
+def build_paper(directory: Path, *, workdir: Path | None = None) -> dict[str, str]:
     directory = Path(directory).resolve()
     pdf = directory / "main.pdf"
+    receipt = directory / "build.json"
+    receipt.unlink(missing_ok=True)
     pdf.unlink(missing_ok=True)
     status, reason = ("COMPLETE", "")
     log = ""
@@ -33,16 +36,24 @@ def build_paper(directory: Path) -> dict[str, str]:
                 "main.tex",
             ]
             log = "$ " + " ".join(command) + "\n"
-            compiled = subprocess.run(
-                command,
-                cwd=directory,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=720,
-            )
-            log += compiled.stdout + compiled.stderr
+            with TemporaryFile(
+                mode="w+", encoding="utf-8", errors="replace", dir=build
+            ) as output:
+                try:
+                    compiled = run_owned_process(
+                        command,
+                        workdir=workdir or directory,
+                        cwd=directory,
+                        env=None,
+                        input="",
+                        stdout=output,
+                        stderr=subprocess.STDOUT,
+                        timeout=720,
+                        kind="latexmk",
+                    )
+                finally:
+                    output.seek(0)
+                    log += output.read()
             if compiled.returncode:
                 raise RuntimeError(f"latexmk exited with {compiled.returncode}")
             built_pdf = build / "main.pdf"
@@ -57,5 +68,5 @@ def build_paper(directory: Path) -> dict[str, str]:
         pdf.unlink(missing_ok=True)
     _write_text_atomic(directory / "build.log", f"{log}\n{reason}\n")
     result = {"status": status, "reason": reason}
-    _write_json_atomic(directory / "build.json", result)
+    _write_json_atomic(receipt, result)
     return result

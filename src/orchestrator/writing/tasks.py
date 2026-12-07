@@ -158,6 +158,8 @@ def writing_artifacts(root: Path, *, snapshots: bool = False) -> dict[str, str]:
 
 def pending_writing_request(root: Path) -> dict[str, Any]:
     """Select only a writing request whose own delivery is unfinished."""
+    from .paper import TERMINAL_PDF_FAILURES, paper_build_status
+
     task = active_writing_request(root)
     if not task:
         return {}
@@ -168,10 +170,12 @@ def pending_writing_request(root: Path) -> dict[str, Any]:
         "paper": "paper_source",
     }[task["action"]]
     artifacts = writing_artifacts(root)
+    if task["request"].get("accepted_source_ref") or key not in artifacts:
+        return task
     if (
-        task["request"].get("accepted_source_ref")
-        or key not in artifacts
-        or (task["action"] == "paper" and "paper_pdf" not in artifacts)
+        task["action"] == "paper"
+        and "paper_pdf" not in artifacts
+        and paper_build_status(root) not in TERMINAL_PDF_FAILURES
     ):
         return task
     return {}
