@@ -130,9 +130,11 @@ def build_paper(directory: Path, *, workdir: Path | None = None) -> dict[str, An
             if compiled.returncode:
                 raise RuntimeError(f"latexmk exited with {compiled.returncode}")
             built_pdf = build / "main.pdf"
-            if not built_pdf.is_file() or not built_pdf.stat().st_size:
+            if built_pdf.is_file() and built_pdf.stat().st_size:
+                shutil.copyfile(built_pdf, pdf)
+            # ReasLab remote-exec overrides -outdir and publishes beside main.tex.
+            elif not pdf.is_file() or not pdf.stat().st_size:
                 raise RuntimeError("latexmk did not produce a PDF")
-            shutil.copyfile(built_pdf, pdf)
     except FileNotFoundError as exc:
         status, reason = ("UNAVAILABLE", str(exc))
     except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:

@@ -123,20 +123,31 @@ def fake_latexmk(tmp_path, monkeypatch, body):
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
 
 
-@pytest.mark.parametrize("publish", [True, False])
-def test_owned_latexmk_requires_fresh_build_output(tmp_path, monkeypatch, publish):
+@pytest.mark.parametrize(
+    ("output_location", "returncode", "expected_status"),
+    [
+        ("output_directory", 0, "COMPLETE"),
+        ("source_directory", 0, "COMPLETE"),
+        (None, 0, "FAILED"),
+        ("source_directory", 1, "FAILED"),
+    ],
+)
+def test_owned_latexmk_requires_fresh_build_output(
+    tmp_path, monkeypatch, output_location, returncode, expected_status,
+):
     run = RunWorkspace.create(tmp_path, "paper-build")
     source = run.write_text(run.work_ref("finalization/paper/main.tex"), "Draft")
     pdf = source.with_suffix(".pdf")
     pdf.write_bytes(b"%PDF-old")
-    script = "print('latexmk diagnostic')\n"
-    if publish:
+    script = "import sys\nfrom pathlib import Path\nprint('latexmk diagnostic')\n"
+    if output_location == "output_directory":
         script += (
-            "import sys\n"
-            "from pathlib import Path\n"
             "outdir = next(arg.split('=', 1)[1] for arg in sys.argv if arg.startswith('-outdir='))\n"
             "(Path(outdir) / 'main.pdf').write_bytes(b'%PDF-new')\n"
         )
+    elif output_location == "source_directory":
+        script += "Path('main.pdf').write_bytes(b'%PDF-new')\n"
+    script += f"raise SystemExit({returncode})\n"
     fake_latexmk(tmp_path, monkeypatch, script)
     owned = compiler.run_owned_process
     seen = []
@@ -146,14 +157,12 @@ def test_owned_latexmk_requires_fresh_build_output(tmp_path, monkeypatch, publis
         return owned(command, **kwargs)
 
     monkeypatch.setattr(compiler, "run_owned_process", record)
-    assert compiler.build_paper(source.parent, workdir=run.root)["status"] == (
-        "COMPLETE" if publish else "FAILED"
-    )
+    assert compiler.build_paper(source.parent, workdir=run.root)["status"] == expected_status
     (command, workdir, kind), = seen
     assert command[0] == "latexmk" and "-no-shell-escape" in command
     assert workdir == run.root and kind == "latexmk"
     assert "latexmk diagnostic" in source.with_name("build.log").read_text()
-    if publish:
+    if expected_status == "COMPLETE":
         assert pdf.read_bytes() == b"%PDF-new"
     else:
         assert not pdf.exists()
