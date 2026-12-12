@@ -21,6 +21,7 @@ dist/
 !/tests/test_role_isolation.py
 !/tests/test_structured_progress.py
 !/tests/test_public_api.py
+!/tests/test_final_assembly.py
 /AGENTS.md
 /src/resources/skills/reasatlas-query/
 

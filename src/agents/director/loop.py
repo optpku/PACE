@@ -37,7 +37,11 @@ from pace.artifacts.delivery_pause import (
     pause_delivery,
 )
 from pace.artifacts.events import publish_progress
-from pace.artifacts.results import FINDINGS_INDEX_REF, committed_round_reading_refs
+from pace.artifacts.results import (
+    FINDINGS_INDEX_REF,
+    committed_finding_refs,
+    committed_round_reading_refs,
+)
 from pace.artifacts.workspace import (
     _write_json_atomic as _write_json,
 )
@@ -46,6 +50,7 @@ from pace.contracts.research.director_protocol import (
     DIRECTOR_PROTOCOL_SCHEMA_VERSION,
     DISPATCHABLE_AGENT_IDS,
     DirectorAction,
+    DirectorDecision,
     director_dispatch_budget_errors,
     director_obligation_errors,
     needs_assembly,
@@ -213,6 +218,10 @@ class DirectorLedEngine(AssignmentExecutor):
         while state.phase == "DIRECTOR":
             from pace.runtime.sessions import budget_exhausted
 
+            if self._finished_final_assembly(state):
+                state = state.end_search("FINAL_ASSEMBLY_FINISHED")
+                self._persist_state(state)
+                break
             reason = budget_exhausted(self.workdir)
             if reason and resume:
                 # Replay an accepted dispatch even if its Director call used the
@@ -240,6 +249,14 @@ class DirectorLedEngine(AssignmentExecutor):
             )
 
         return self._result(state)
+
+    def _finished_final_assembly(self, state: DirectorLedState) -> bool:
+        if state.last_batch_result_ref or not state.last_specialist_result_ref or not state.last_directive_ref:
+            return False
+        ref = self._require_round_local_file_ref(
+            state.last_directive_ref, field="last_directive_ref", round_index=state.round_index
+        )
+        return _read_json(self.workdir / ref).get("final_assembly") is True
 
     def _commit_round_evidence(
         self,
@@ -615,6 +632,12 @@ class DirectorLedEngine(AssignmentExecutor):
                                 f"saved Director input changed: {key}"
                             )
                     inputs = saved_inputs
+                final_assembly = (
+                    (proof_states_remaining == 0 or research_rounds_remaining == 1)
+                    and "prover" in self.specialists
+                    and self.verifier is not None
+                    and needs_assembly(inputs)
+                )
                 context["decision_inputs"] = inputs
                 _write_json(self.workdir / context_ref, context)
 
@@ -643,27 +666,31 @@ class DirectorLedEngine(AssignmentExecutor):
                             if accepted.next_step_kind
                             else DIRECTOR_PROTOCOL_SCHEMA_VERSION,
                             "round_index": round_index,
+                            **({"final_assembly": True} if final_assembly else {}),
                             **accepted.to_json(),
                         },
                     )
                     return accepted
 
-                raw_decision = _invoke(
-                    self.director,
-                    {
-                        "workdir": self.workdir,
-                        "round_index": round_index,
-                        "target_contract_id": context["target_contract_id"],
-                        "input_refs": tuple(inputs["required_refs"]),
-                        "decision_inputs": inputs,
-                        "on_accept": save_decision,
-                        "completed_result_refs": state.completed_result_refs,
-                        "proof_states_remaining": proof_states_remaining,
-                        "research_rounds_remaining": research_rounds_remaining,
-                        "control_context": str(control_context or ""),
-                        "context": context,
-                    },
-                )
+                if final_assembly:
+                    raw_decision = self._final_assembly_decision(inputs, state.completed_result_refs)
+                else:
+                    raw_decision = _invoke(
+                        self.director,
+                        {
+                            "workdir": self.workdir,
+                            "round_index": round_index,
+                            "target_contract_id": context["target_contract_id"],
+                            "input_refs": tuple(inputs["required_refs"]),
+                            "decision_inputs": inputs,
+                            "on_accept": save_decision,
+                            "completed_result_refs": state.completed_result_refs,
+                            "proof_states_remaining": proof_states_remaining,
+                            "research_rounds_remaining": research_rounds_remaining,
+                            "control_context": str(control_context or ""),
+                            "context": context,
+                        },
+                    )
                 if (self.workdir / directive_ref).is_file():
                     decision = _coerce_persisted_decision(
                         _read_json(self.workdir / directive_ref),
@@ -792,6 +819,39 @@ class DirectorLedEngine(AssignmentExecutor):
             round_index=round_index,
         )
         return self._run_pending_specialist(state, control_context=control_context)
+
+    def _final_assembly_decision(
+        self, inputs: Mapping[str, Any], completed_refs: tuple[str, ...]
+    ) -> DirectorDecision:
+        branch = inputs.get("obligation_branches", {}).get("target", "")
+        archives = list(inputs["archive_refs"])
+        if branch:
+            for result_ref in completed_refs:
+                if Path(result_ref).name != "agent_result.json":
+                    continue
+                for original in committed_finding_refs(self.workdir, result_ref):
+                    review = str(Path(original).with_suffix(".verification.json"))
+                    if self._resolve_stable_ref(review):
+                        archives.extend((original, review))
+        return DirectorDecision(
+            action=DirectorAction.DISPATCH,
+            agent_id="prover",
+            prompt_brief=(
+                "Write one self-contained current Markdown manuscript for the original target. "
+                "Read the committed results and their independent reviews, preserve their exact "
+                "hypotheses and quantifiers, and try to prove all remaining connections and cases. "
+                "State the original problem and include the arguments needed to read the proof "
+                "without opening prior PACE drafts. If the full target remains open, still deliver "
+                "the strongest supported argument as a partial manuscript and identify each "
+                "unproved implication and its scope. Submit the manuscript for independent review."
+            ),
+            input_refs=tuple(inputs["required_refs"]),
+            archive_refs=_unique_strings(archives) if branch else (),
+            next_step_kind="COMPLETE_TARGET" if branch else "",
+            obligation_ids=("target",) if branch else (),
+            branch_id=branch,
+            rationale="The Host reserves one final manuscript and verification round at the research budget boundary.",
+        )
 
     def _director_input_refs(self, state: DirectorLedState) -> tuple[str, ...]:
         """Start scheduling from current navigation and the latest evidence.

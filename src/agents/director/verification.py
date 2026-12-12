@@ -304,6 +304,7 @@ def _verify_candidate(
                 _prior_scope(root, context.get("completed_result_refs", ()), result_ref, target_id)
                 if continue_scope and standard_research(root) else None
             ),
+            final_assembly=context.get("final_assembly") is True,
         )
         report = run_verification_round(verification_context)
         final = _read_object(root / report["final_result_ref"])

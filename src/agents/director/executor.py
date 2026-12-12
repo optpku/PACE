@@ -1153,12 +1153,13 @@ class AssignmentExecutor:
                     expected_specialist_result_ref=result_ref,
                 )
             else:
+                directive = _read_json(self.workdir / context["directive_ref"])
                 value = _invoke(
                     self.verifier,
                     {
                         "workdir": self.workdir,
                         "decision": decision,
-                        "context": context,
+                        "context": {**context, "final_assembly": directive.get("final_assembly") is True},
                         "result": result_record,
                         "result_ref": result_ref,
                         "round_index": state.round_index,

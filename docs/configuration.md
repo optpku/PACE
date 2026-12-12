@@ -128,9 +128,13 @@ scheduling decision. If that correction fails, the scheduling checkpoint
 remains resumable. An early stop for lack of an actionable task must state why.
 An unaffordable dispatch enters the same correction path before a task is
 reserved. With two research rounds left, dispatch new Research or RCI work
-alone. Even with no round cap, work using the last proof state must commit
-before Prover starts. The final Prover ticket includes the committed mathematical handoff.
-Assembly counts against the configured round cap.
+alone. When proof-state credits reach zero or the last research round is
+available, the Host dispatches one final Prover if the current evidence still
+needs assembly. Prover writes a self-contained Markdown manuscript against the
+original target and records any remaining gaps. Auditor and Kernel check that
+manuscript independently. The terminal report links the draft and its verdict
+even if the proof remains open. Assembly counts toward the configured round cap,
+and its dispatch remains subject to the call and time limits.
 
 ## Writing tasks
 
