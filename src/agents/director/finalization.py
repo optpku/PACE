@@ -597,6 +597,8 @@ def _default_reason(
         return "research_round_limit_reached"
     if stop_reason == "USER_REQUESTED_FINALIZATION":
         return "user_requested_finalization"
+    if stop_reason == "FINAL_ASSEMBLY_FINISHED":
+        return "final_assembly_did_not_close_target"
     if chain_error:
         return "director_led_verification_failed"
     if phase == "FAILED":

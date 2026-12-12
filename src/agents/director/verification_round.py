@@ -59,6 +59,7 @@ class VerificationContext:
     search_context_refs: dict[str, str] = field(default_factory=dict)
     agent_call_ids: dict[str, str] = field(default_factory=dict)
     prior_scope: dict[str, str] | None = None
+    final_assembly: bool = False
 
 
 def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
@@ -211,9 +212,11 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
         kernel = saved_report(ctx.kernel_artifact_ref, "stage_status", {"PASS", "MATH_FAIL"})
         if kernel and kernel.get("auditor_digest", audit_digest if cached_audit else None) != audit_digest:
             kernel = None
-    return_for_scope = standard_workflow(
-        ctx.workdir
-    ) and verification_decision.requires_scope_repair(auditor)
+    return_for_scope = (
+        not ctx.final_assembly
+        and standard_workflow(ctx.workdir)
+        and verification_decision.requires_scope_repair(auditor)
+    )
     if return_for_scope and kernel is None:
         # Keep the existing candidate binding and repair entry points. This is
         # a Host scheduling record, never a mathematical verdict by the Kernel.

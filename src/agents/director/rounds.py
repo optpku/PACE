@@ -80,6 +80,10 @@ def _coerce_persisted_decision(
     if "review_uses" not in value:
         fields.discard("review_uses")
     expected_fields = fields | {"schema_version", "round_index"}
+    if "final_assembly" in value:
+        expected_fields.add("final_assembly")
+        if value["final_assembly"] is not True:
+            raise DirectorProtocolError("invalid Host final assembly marker")
     actual_fields = set(value)
     if actual_fields != expected_fields:
         missing = sorted(expected_fields.difference(actual_fields))
@@ -110,7 +114,12 @@ def _coerce_persisted_decision(
             "persisted director decision belongs to a different round"
         )
     payload = {field: value[field] for field in fields}
-    return parse_director_decision(payload)
+    decision = parse_director_decision(payload)
+    if value.get("final_assembly") and (
+        decision.agent_id != "prover" or decision.parallel_tasks
+    ):
+        raise DirectorProtocolError("Host final assembly requires a single Prover dispatch")
+    return decision
 
 
 def _validate_assignment(

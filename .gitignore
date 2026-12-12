@@ -16,6 +16,7 @@ dist/
 /tests/*
 !/tests/test_installation.py
 !/tests/test_input_protection.py
+!/tests/test_final_assembly.py
 /AGENTS.md
 /src/resources/skills/reasatlas-query/
 
