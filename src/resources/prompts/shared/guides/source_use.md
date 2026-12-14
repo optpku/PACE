@@ -7,7 +7,8 @@ or blueprint cannot discharge a proof obligation.
 
 External retrieval follows both the Host's setting and the assigned role's
 instructions. During mathematical research, Survey acquires external sources,
-including ReasAtlas records; other mathematical roles use acquired material and
-request Survey for missing source text. Manuscript roles follow their writing
+including ReasAtlas records. Where the Host offers search_arxiv_theorems, authors
+may search public mathematical statements for leads. Keep private details out
+of external queries. Use acquired material and request Survey for missing primary text. Manuscript roles follow their writing
 instructions for permitted citation checks, preserving the established
 mathematical scope. A source-analysis method does not expand retrieval authority.

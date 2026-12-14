@@ -6,8 +6,9 @@ outputs; they never call a Director or modify the parent state.
 
 from __future__ import annotations
 
+import logging
 import shutil
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import replace
 
 from pace.agents.director.context import validate_context
@@ -179,6 +180,10 @@ def run_batch(engine, state, *, control_context):
     manifest = _read_json(engine.workdir / manifest_ref)
     if manifest["reserved_state"] != state.to_json():
         raise ValueError("batch manifest differs from the committed reservation")
+    from pace.agents.director.refill import propose, recover_extensions
+    from pace.runtime.sessions import budget_exhausted, model_failure
+
+    state, manifest = recover_extensions(engine, state, manifest)
     snapshot = DirectorLedState.from_json(manifest["input_snapshot"])
     snapshot = replace(snapshot, proof_states_used=state.proof_states_used)
     tasks = manifest["tasks"]
@@ -209,19 +214,84 @@ def run_batch(engine, state, *, control_context):
     )
     # Reservations were committed before any worker starts. Recovered workers
     # consume the same slots and keep their already committed handoffs.
-    def execute(task, index):
+    def execute(task, index, before):
         with parallel_role_slot(index):
-            return _execute(engine, snapshot, task, index, first, control_context)
+            return _execute(engine, before, task, index, first, control_context)
 
     with cancellable_model_calls(engine.workdir) as calls:
         with ThreadPoolExecutor(
             max_workers=engine.max_parallel_agents, thread_name_prefix="director-task"
         ) as pool:
-            futures = []
+            futures = {}
+            finished = {}
+            retried = set()
+            drain = not callable(getattr(engine, "director", None))
+
+            def submit(index):
+                before = replace(snapshot, proof_states_used=state.proof_states_used)
+                future = pool.submit(execute, tasks[index - first], index, before)
+                futures[future] = index
+
             try:
-                for i, task in enumerate(tasks):
-                    futures.append(pool.submit(execute, task, first + i))
-                results = [future.result() for future in futures]
+                for index in range(first, first + len(tasks)):
+                    submit(index)
+                while futures:
+                    done, _ = wait(futures, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        index = futures.pop(future)
+                        try:
+                            result = future.result()
+                        except Exception:
+                            # Keep processing siblings. An unexpected exception has no
+                            # authenticated retry point until the parent is resumed.
+                            logging.getLogger(__name__).exception("Worker %d interrupted", index)
+                            result = replace(snapshot, phase="FAILED", round_index=index,
+                                             terminal_result="FAILED", diagnostics_ref="", last_specialist_result_ref="",
+                                             last_verification_ref="")
+                        if (result.phase == "FAILED" and result.diagnostics_ref
+                                and index not in retried and not model_failure(engine.workdir)
+                                and not budget_exhausted(engine.workdir)
+                                and load_operational_checkpoint(engine.workdir, result.to_json())):
+                            retried.add(index)
+                            submit(index)
+                        else:
+                            finished[index] = result
+                    free = engine.max_parallel_agents - len(futures)
+                    if drain or free < 1 or not finished or model_failure(engine.workdir):
+                        continue
+                    choice = engine.workdir / engine._round_ref(
+                        first, f"refill-choice-{state.round_index + 1}.json"
+                    )
+                    # Finish an accepted transaction even if its siblings ended
+                    # during recovery. Otherwise rejoin as soon as the batch ends.
+                    failed = any(item.phase == "FAILED" for item in finished.values())
+                    if not futures and not choice.is_file() and not failed:
+                        continue
+                    if not futures and all(item.phase == "FAILED" for item in finished.values()):
+                        continue
+                    try:
+                        with parallel_role_slot(first):
+                            extension = propose(engine, state, manifest, finished, free, control_context)
+                    except Exception:
+                        if choice.is_file():
+                            # A bound work order must survive an interrupted input freeze.
+                            return engine._fail_round(
+                                state, state.round_index, "PENDING_BATCH",
+                                RuntimeError("Could not bind saved refill. Resume the batch."),
+                            )
+                        logging.getLogger(__name__).warning(
+                            "Optional refill unavailable. Draining reserved work.", exc_info=True)
+                        extension = None
+                    if not extension:
+                        drain = True
+                        continue
+                    start = state.round_index + 1
+                    state, manifest = extension
+                    engine._persist_state(state)
+                    tasks = manifest["tasks"]
+                    for index in range(start, state.round_index + 1):
+                        submit(index)
+                results = [finished[i] for i in sorted(finished)]
             except (KeyboardInterrupt, SystemExit):
                 # ThreadPoolExecutor.__exit__ waits for running workers. Stop
                 # their owned processes first so Ctrl-C preserves the batch
@@ -268,6 +338,7 @@ def run_batch(engine, state, *, control_context):
     # batch result records all reserved slots, including its completed sibling.
     merged = replace(
         selected,
+        proof_states_used=state.proof_states_used,
         round_index=selected.round_index if winner else state.round_index,
         phase="FINALIZE" if winner else "DIRECTOR",
         terminal_result="PASS" if winner else "",

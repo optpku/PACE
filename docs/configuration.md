@@ -22,7 +22,7 @@
 | `--output` | `outputs` | Root for new problem workspaces. |
 | `--json` / `--profile` | off | Machine event output / timing records. |
 
-In research mode, each Research or RCI dispatch consumes one proof state when reserved, including partial or mathematically failed attempts. RCI subphases and recovery share that single reservation. Prover assembly and repair, other roles, fixed Auditor/Kernel checks and reporting consume no proof-state credits. At zero credits, Prover can still use existing evidence; new Research or RCI work cannot start. All roles remain subject to the research-round, call and time limits. The cap does not limit total calls, tokens, time, or cost. Only research mode uses the validated difficulty and dependency levels to allocate the budget; an explicit cap can reduce it. Proof mode writes a short brief and uses its saved loop limit, with no research-budget assessment. Survey uses the same configured timeout as other roles. Director calls use low reasoning effort except when the configured effort is `none`. Only Survey may retrieve external sources when enabled. Roles preserve the exact source URLs and locators; retrieved material does not change the literal target or verification authority. Each Codex invocation pins search to live or disabled, rather than inheriting Codex defaults. Switching search off does not make model inference offline. A timed-out model call is stopped without automatic transport replay. After resolving the cause, `resume` retries the saved task with its existing budget and preserved partial artifacts. Operational failures pause before further model-based reporting; optional assessment content errors may use the default budget, while assessment transport failures remain resumable initialization steps.
+In research mode, each Research or RCI dispatch consumes one proof state when reserved, including partial or mathematically failed attempts. RCI subphases and recovery share that single reservation. Prover assembly and repair, other roles, fixed Auditor/Kernel checks and reporting consume no proof-state credits. At zero credits, Prover can still use existing evidence; new Research or RCI work cannot start. All roles remain subject to the research-round, call and time limits. The cap does not limit total calls, tokens, time, or cost. Only research mode uses the validated difficulty and dependency levels to allocate the budget; an explicit cap can reduce it. Proof mode writes a short brief and uses its saved loop limit, with no research-budget assessment. Survey uses the same configured timeout as other roles. Director calls use low reasoning effort except when the configured effort is `none`. Survey retrieves external documents when enabled. The optional theorem service below can also supply search leads to authorized research roles. Roles preserve the exact source URLs and locators; retrieved material does not change the literal target or verification authority. Each Codex invocation pins search to live or disabled, rather than inheriting Codex defaults. Switching search off does not make model inference offline. A timed-out model call is stopped without automatic transport replay. After resolving the cause, `resume` retries the saved task with its existing budget and preserved partial artifacts. Operational failures pause before further model-based reporting; optional assessment content errors may use the default budget, while assessment transport failures remain resumable initialization steps.
 
 Mode selection is committed with target extraction before budget allocation. Invalid routing receipts or service failures pause initialization without starting Survey, research or terminal writing. An uncertain but valid recommendation selects research. Batch `pipeline.mode` may be omitted or null; only explicit values emit `--mode`. Omitting batch `pipeline.web_search_mode` defaults to `on`, matching the CLI; set `off` to disable external retrieval.
 
@@ -244,14 +244,34 @@ independent reviewers have no memory search. Checked premises are revalidated
 transitively when reused. Alternative premise groups retain their original
 meaning. Only the checked premises explicitly recorded during review form dependency edges.
 
-### Research scheduling
+### Research scheduling and independent feedback
 
-Director chooses independent tasks within the concurrency and budget limits.
-Each batch uses one frozen input snapshot. The parent publishes evidence
-after all required handoffs are complete. Local reviews run in parallel up to
-the configured limit, following manuscript dependencies and citations.
+Both resource variants use the same scheduling mechanism. A parallel group
+of Research and RCI assignments can receive new independent assignments as
+slots open. Director may leave slots idle. Each additional assignment uses a
+new round and proof state, with one round reserved for final assembly when
+a round limit applies. A STOP during this optional decision drains the group.
+Assignments share frozen inputs. The parent publishes evidence after all
+required handoffs are complete. Planning, Survey, assembly and work needing a
+new premise wait for that boundary.
+
+A worker with an operational checkpoint gets one local retry per invocation
+within the session budget. A persistent failure leaves the group resumable.
+Already completed handoffs retain their original reservations. Session-wide
+errors can still interrupt the run. Independent local reviews use the same
+parallelism limit and follow declared manuscript dependencies and citations.
 Applications of one manuscript stay together. The final Auditor and Kernel
 retain their original authority.
+
+Research and the RCI conjecture and mechanism authors can ask for
+`verify_lemma`, `verify_counterexample` or `verify_application` during a call.
+Each tool takes a self-contained `manuscript`. An isolated Finding Verifier
+returns a verdict and explanation. Identical submissions in that role and
+round reuse the saved result, also available via `get_verification_feedback`
+with its `review_id`. Each new consultation costs model calls. Feedback cannot
+publish a finding or close the target. For `codex-responses`, the Host creates
+a private local `pace_math` MCP server for permitted tools during each call.
+Reviewers and blind probes have no access to this server.
 
 ### Retrieval and notation
 
@@ -269,6 +289,15 @@ Director. This is a review aid and cannot prove that two definitions agree.
 
 Search declarations with `search_memory(kind="definition")`. Conflicting
 entries retain their original source paths and have `compare_scopes=true`.
+
+To enable external theorem search, enable web retrieval and set
+`PACE_THEOREM_SEARCH_URL` to an operator-selected HTTPS endpoint supporting
+the Matlas JSON format. Local HTTP is allowed for localhost testing. Without
+this setting, no theorem query is sent. The tool sends a public query, retrieval
+task and result count to the configured endpoint. Do not send unpublished
+material. Survey and unrestricted Research and Planner calls can use the tool.
+Declared-only calls, blind probes and independent reviewers cannot. Check
+source statements and hypotheses before using any hit.
 
 ### Challenging a verified finding
 

@@ -1,6 +1,6 @@
 ---
 name: mathematical-exposition
-description: Present PACE's research answers and proof mechanisms in a readable Chinese report or English paper, with the appropriate technical detail for each deliverable.
+description: Present PACE's research answers and proof mechanisms in a readable report or paper, with the appropriate technical detail for each deliverable.
 ---
 
 # Explaining the Research Outcome
@@ -29,8 +29,8 @@ adding a summary in front of it.
 
 | Document | Body | Technical material |
 | --- | --- | --- |
-| Chinese research report | Cover the independent results of the run, their actual guarantees, assumptions, implications, and key reasoning. | Retain useful identities, bounds, constructions, and computational conclusions in organized appendices. Long proofs may be summarized with exact links to their complete checked sources. |
-| English mathematical paper | Explain the selected contribution and the argument connecting its main results. | Include the full available proofs for selected main results, in the body or appendices. Internal file references alone cannot supply those proofs. |
+| Research report | Cover the independent results of the run, their actual guarantees, assumptions, implications, and key reasoning. | Retain useful identities, bounds, constructions, and computational conclusions in organized appendices. Long proofs may be summarized with exact links to their complete checked sources. |
+| Mathematical paper | Explain the selected contribution and the argument connecting its main results. | Include the full available proofs for selected main results, in the body or appendices. Internal file references alone cannot supply those proofs. |
 
 Do not replace a useful result by a bare statement that some estimate or
 algorithm exists. State the estimate or guarantee and the hypotheses that
@@ -68,7 +68,7 @@ sections move, update their references and transitions together.
 ## Keep presentation and provenance readable
 
 Use mathematical subjects in the narrative: the sequence, bound, parameter
-range, theorem, or unresolved implication. For a Chinese report, for example,
+range, theorem, or unresolved implication. For example,
 "尚未证明该估计对所有初值成立" identifies the missing assertion more clearly
 than an unexplained workflow status. The example illustrates wording only;
 it supplies no fact about the present research.

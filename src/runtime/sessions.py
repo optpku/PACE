@@ -20,7 +20,12 @@ def model_failure(root: Path):
 
 
 def record_model_failure(root: Path, error) -> None:
-    """A terminal service failure ends this Host session's model dispatches."""
+    """Only session-wide failures may cancel unrelated model calls."""
+    from pace.runtime.agent_environment import in_parallel_role_slot
+
+    if in_parallel_role_slot() and getattr(error, "retryable", False):
+        # The worker's durable operational checkpoint owns this retry.
+        return
     key = str(root.resolve())
     with _SESSION_LOCK:
         if key not in _ACTIVE or key in _MODEL_FAILURES:

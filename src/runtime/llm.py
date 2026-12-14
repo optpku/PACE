@@ -453,6 +453,19 @@ class CodexLLM:
             "failure, check the interpreter before reporting a missing dependency; "
             "do not install packages or change environments without task authorization.\n"
         )
+        # Reviewers and blind probes never receive the author bridge.
+        research_specs = []
+        if not isolated_role:
+            from pace.runtime.chat_api import MEMORY_TOOL, WorkspaceTools
+            from pace.runtime.research_tools import configure
+            research_view = WorkspaceTools(resolved, ledger_context, web_search=self.web_search)
+            research_specs, guidance = configure(research_view, self, record)
+            if research_view.can_search_memory:
+                research_specs.append(MEMORY_TOOL)
+            if research_specs:
+                instruction += "\nUse the pace_math tools for " + ", ".join(
+                    s["function"]["name"] for s in research_specs
+                ) + "." + guidance + "\n"
         director_context = tuple(
             ref for ref in (
                 "memory/README.md",
@@ -559,6 +572,10 @@ class CodexLLM:
             try:
                 protection.check(attempt_dir)
                 protection.arm()
+                if research_specs:
+                    from pace.runtime.research_bridge import bridge
+                    research_view.review_deadline = deadline
+                    cmd[-1:-1] = attempt_resources.enter_context(bridge(research_view, research_specs))
                 if isolated_role:
                     temporary = Path(attempt_resources.enter_context(
                         tempfile.TemporaryDirectory(prefix="pace-role-")

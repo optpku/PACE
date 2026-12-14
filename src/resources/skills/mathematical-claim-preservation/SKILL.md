@@ -83,7 +83,7 @@ every statement a new internal status label.
 
 ## Check coverage across the document
 
-A cumulative Chinese report must account for all still-relevant independent
+A cumulative research report must account for all still-relevant independent
 results in its body or technical appendices. Compare full hypotheses and
 conclusions before treating two findings as duplicates. Preserve distinct
 rates, parameter dependence, identities, boundary cases, constructions, and
@@ -91,7 +91,7 @@ computational guarantees. A title or a link saying that a bound exists does
 not state that bound. If one result's alleged coverage of another needs a
 new argument, keep their statements separate.
 
-An English paper can select a coherent subset, but it must include the
+A paper can select a coherent subset, but it must include the
 complete supplied proofs for its selected main results. Locate every required
 step in the source and in the paper or its appendices. A research-report
 summary or workspace pointer cannot replace a missing paper proof.

@@ -42,8 +42,8 @@ before explaining how the argument uses them. State which intermediate
 estimate pays for which part of the conclusion. Keep constant dependencies,
 indices, and the range of a statement visible when summarizing it.
 
-A Chinese report may summarize a long derivation and link to the complete
-checked proof, but it must still state the resulting guarantee. An English
+A research report may summarize a long derivation and link to the complete
+checked proof, but it must still state the resulting guarantee. A
 paper selecting the result must include its full supplied argument. An
 appendix is appropriate for lengthy calculations when the body explains
 their role and points to their exact location.

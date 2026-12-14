@@ -87,6 +87,7 @@ class DirectorHarness:
                 web_search=False,
                 timeout_seconds=self.config.timeout_seconds,
             )
+        self._core_llm_instance.theorem_search_enabled = self.config.web_search_mode != "off"
         self._core_llm_instance.profile = self.config.profile
         return self._core_llm_instance
 
@@ -569,9 +570,11 @@ class DirectorHarness:
         ws.write_json(ws.work_ref("state/research_execution_policy.json"), policy)
 
         def director(**kwargs: Any) -> Any:
+            number = int(kwargs["round_index"])
+            refill = kwargs.get("refill_stage")
             result = run_global_director(
                 llm=self._director_llm(),
-                max_parallel_agents=self.config.max_parallel_agents,
+                max_parallel_agents=kwargs.get("refill_capacity", self.config.max_parallel_agents),
                 workdir=ws.root,
                 target_contract_id=target_contract_id,
                 input_refs=kwargs.get("input_refs") or (),
@@ -582,14 +585,11 @@ class DirectorHarness:
                 proof_states_remaining=kwargs["proof_states_remaining"],
                 research_rounds_remaining=kwargs["research_rounds_remaining"],
                 host_metadata={
-                    "round_index": int(kwargs["round_index"]),
-                    "agent_id": "director",
-                    "task_id": f"round-{int(kwargs['round_index']):04d}-director",
+                    "round_index": number, "agent_id": "director",
+                    "task_id": f"refill-{number:04d}" if refill else f"round-{number:04d}-director",
+                    **({"stage_ref": refill} if refill else {}),
                 },
-                call_name=(
-                    f"global_research_director_"
-                    f"{int(kwargs.get('round_index') or 1):04d}"
-                ),
+                call_name=f"refill_director_{number:04d}" if refill else f"global_research_director_{number:04d}",
             )
             if isinstance(result, StructuredSemanticResult):
                 return result.payload

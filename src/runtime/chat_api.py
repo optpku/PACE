@@ -29,7 +29,7 @@ from pace.artifacts.workspace import (
     path_has_symlink_component,
     work_ref,
 )
-from pace.runtime import math_tool
+from pace.runtime import math_tool, research_tools
 from pace.runtime.chat_compaction import ChatView, codex_compact, recall
 from pace.runtime.chat_memory import MEMORY_ROLES, search_memory
 from pace.runtime.chat_http import (
@@ -293,6 +293,10 @@ def _resume_messages(root, directory, context, capabilities, initial, *, legacy=
                     reads.append(
                         (args["path"], value.get("source_sha256"), value.get("content"))
                     )
+                elif function["name"] in {*research_tools.CHECKS, research_tools.FEEDBACK}:
+                    research_tools.configure(tools, None, record)
+                    if tools.execute(research_tools.FEEDBACK, {"review_id": value["review_id"]}) != value:
+                        raise ValueError("saved mathematical feedback changed")
                 elif function["name"] == "search_memory":
                     if search_memory(tools, **args) != value:
                         raise ValueError("saved research memory selection changed")
@@ -640,6 +644,8 @@ class WorkspaceTools:
         )
 
     def execute(self, name, args):
+        if name in getattr(self, "research_names", ()):
+            return research_tools.execute(self, name, args)
         if name == "run_python":
             if not self.can_compute:
                 raise ValueError("no computation tool in this role")
@@ -912,12 +918,9 @@ class ResponsesLLM(CodexLLM):
         if tools.can_search_memory:
             tool_specs.append(MEMORY_TOOL)
             system += " Use search_memory to recover prior approaches and exact dependencies before repeating work."
-            if tools.role in {"RESEARCH", "PLANNER"}:
-                system += (
-                    " Record shared notation in a fenced pace-definitions JSON array. Use the string fields "
-                    "symbol, definition, scope, depends_on, quantifiers and assumptions. Compare scopes "
-                    "with search_memory(kind='definition')."
-                )
+        extra_specs, extra_guidance = research_tools.configure(tools, self, record)
+        tool_specs.extend(extra_specs)
+        system += extra_guidance
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": prompt},
@@ -964,6 +967,7 @@ class ResponsesLLM(CodexLLM):
         budget_limited = allowance is not None and (not self.timeout_seconds or allowance <= self.timeout_seconds)
         timeout = allowance if budget_limited else self.timeout_seconds or None
         deadline = started + timeout if timeout is not None else None
+        tools.review_deadline = deadline
         token = _request_context.set(
             {
                 "root": root,
