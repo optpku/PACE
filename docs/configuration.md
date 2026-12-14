@@ -1,20 +1,21 @@
 # Configuration
 
-[Home](../README.md) · [User guide](user-guide.md)
+[Home](../README.md) · [User guide](user-guide.md) · [Modes and budgets](#command-line-settings) · [Retries](#retries-and-interruptions) · [Responses API](#responses-api) · [Writing](#writing-tasks)
 
 ## Command-line settings
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--provider` | `codex` | `codex`, `newapi`, `llmmelon` use Codex CLI. Use `responses` for direct streaming or `codex-responses` for Codex CLI with a custom API. |
-| `--model` | `gpt-5.6-sol` | Model identifier passed to Codex. Select one your provider exposes. |
-| `--reasoning-effort` | `xhigh` | Provider-supported effort; `none` omits explicit effort and disables reasoning summaries. |
+| `--model` | `gpt-5.6-sol` | Choose a model exposed by your provider. Writing commands set their own defaults. |
+| `--reasoning-effort` | `xhigh` for new mathematical tasks | Use a supported value. `none` omits explicit effort and disables reasoning summaries. |
 | `--resource-variant` | model/effort lookup | `standard` or `weak`; explicit selection overrides the lookup on a new turn. |
-| `--mode` | omitted | The first target-location call selects `proof` for direct proving, or `research` for mechanism exploration or uncertainty. Explicit `proof` / `research` overrides selection. A new `continue` turn also selects when omitted; `resume` keeps the saved mode. There is no `auto` value. |
+| `--mode` | omitted | `proof` for direct proving or `research` for exploration. Omit the option for selection on `run` or `continue`. `resume` keeps the saved mode. |
 | `--max-calls` / `--max-seconds` | unset | Soft total-call / cumulative active-time research budget, checked at dispatch boundaries; terminal delivery is separate. |
-| `--max-proof-states` | 5 in proof; analysis-derived in research | Maximum successive proof loops for one target in proof; an upper bound on Orientation's allocation in research. A proof loop writes or revises one complete proof and independently checks it. |
+| `--max-proof-states` | 5 in proof, assessed in research | Proof cycles in `proof`, or a cap on the allocation for `research`. |
+| `--max-rounds` | unset | Upper bound on research dispatch rounds in one turn. Resume keeps the saved limit. |
 | `--max-parallel-agents` | `2` | Maximum concurrent specialist tasks in one run. Director autonomously chooses which independent tasks to run together, within this limit and the remaining budget. Dependent work follows its prerequisites, and results receive independent verification. `resume` inherits the saved value or accepts an explicit override. |
-| `--web-search-mode` | `on` | `on`: allow Survey retrieval only; `off`: disable it for every role. Blind probes retain their statement-only local context. |
+| `--web-search-mode` | `on` | Allow Survey retrieval. `off` disables external retrieval. Model calls still use the network. |
 | `--web-search-model` | primary model | Model for source-search calls. |
 | `--web-search-reasoning-effort` | primary effort | Effort for source-search calls. |
 | `--timeout-seconds` | `7200` | Shared timeout in seconds for core, Director, Survey, verifier, and writing calls. |
@@ -22,11 +23,15 @@
 | `--output` | `outputs` | Root for new problem workspaces. |
 | `--json` / `--profile` | off | Machine event output / timing records. |
 
-In research mode, each Research or RCI dispatch consumes one proof state when reserved, including partial or mathematically failed attempts. RCI subphases and recovery share that single reservation. Prover assembly and repair, other roles, fixed Auditor/Kernel checks and reporting consume no proof-state credits. At zero credits, Prover can still use existing evidence; new Research or RCI work cannot start. All roles remain subject to the research-round, call and time limits. The cap does not limit total calls, tokens, time, or cost. Only research mode uses the validated difficulty and dependency levels to allocate the budget; an explicit cap can reduce it. Proof mode writes a short brief and uses its saved loop limit, with no research-budget assessment. Survey uses the same configured timeout as other roles. Director calls use low reasoning effort except when the configured effort is `none`. Only Survey may retrieve external sources when enabled. Roles preserve the exact source URLs and locators; retrieved material does not change the literal target or verification authority. Each Codex invocation pins search to live or disabled, rather than inheriting Codex defaults. Switching search off does not make model inference offline. A timed-out model call is stopped without automatic transport replay. After resolving the cause, `resume` retries the saved task with its existing budget and preserved partial artifacts. Operational failures pause before further model-based reporting; optional assessment content errors may use the default budget, while assessment transport failures remain resumable initialization steps.
+### Mode selection and budgets
 
-Mode selection is committed with target extraction before budget allocation. Invalid routing receipts or service failures pause initialization without starting Survey, research or terminal writing. An uncertain but valid recommendation selects research. Batch `pipeline.mode` may be omitted or null; only explicit values emit `--mode`. Omitting batch `pipeline.web_search_mode` defaults to `on`, matching the CLI; set `off` to disable external retrieval.
+PACE saves the selected mode and target before allocating the budget. A fixed statement suitable for direct proving can use `proof`. Exploration or uncertainty leads to `research`. An invalid selection or service failure pauses setup. In batch configuration, omit `pipeline.mode` or use `null` for automatic selection. There is no `--mode auto` option.
 
-`resume` restores the model, provider, reasoning effort, Survey settings and call timeout for the selected mathematical turn or writing request. Explicit CLI settings take precedence. A dedicated Survey model or effort is retained with the same provider; otherwise Survey follows the primary settings. Writing calls and writing time do not consume the mathematical turn’s call or time budget. See `pace resume --help` for its exact options.
+- **Proof.** After a brief and one initial Survey, each cycle writes or revises one complete candidate and submits it for independent review. PACE stops at `PASS` or the saved loop limit. A proof turn skips the research budget assessment.
+- **Research.** Difficulty and dependency estimates determine the initial allocation. Each Research or RCI dispatch reserves one state, including partial or failed attempts. RCI phases and recovery share that reservation. Planning, surveys, Prover assembly and repair, review and reporting consume no proof states. At zero states the Prover may still assemble existing evidence, subject to the remaining round, call and time limits. See [final assembly](#final-assembly).
+- **Cost.** A state can span multiple model calls. State and concurrency limits alone cannot cap spending. Writing requests have a separate execution budget. Director calls use low reasoning effort unless the configured effort is `none`.
+
+`resume` restores saved execution settings for the selected mathematical turn or writing request. Explicit execution options take precedence. With the same provider, dedicated Survey overrides are retained and inherited values follow the primary model and effort. Keep credentials available in the environment. See [recovery](user-guide.md#resume-an-interrupted-turn) for what can change.
 
 Continued RCI work requires an exact existing question file from the dispatch's
 input list. The Director may correct this reference once before dispatch; the
@@ -106,21 +111,28 @@ The transport supports these environment variables:
 
 The batch runner sets these from its JSON config. For ordinary CLI use, shell variables must be exported explicitly; `.env` is not loaded automatically.
 
-Native request and stream recovery allow 8 and 20 retries respectively. Outer transient retries are capped at two; `NL_PROOF_CLI_MAX_RETRIES` can lower that cap and excludes the initial attempt. Retry warnings do not cancel a running call. If retries are exhausted, PACE preserves the checkpoint and partial outputs. Correct authentication or configuration errors before using [resume](user-guide.md#resume-an-interrupted-turn) in the same problem directory.
+## Retries and interruptions
 
-The `responses` provider defaults to eight retries per request.
-`PACE_RESPONSES_MAX_RETRIES` accepts 0–20 retries, excluding the initial request.
-Transient transport failures and HTTP 408, 429, 500, 502, 503 and 504 use
-exponential backoff with jitter within the role's time limit. After three
-consecutive failures, a short request checks the same endpoint and model
-before PACE resends the full request. A failed probe pauses the role and
-preserves its conversation and tool results for `resume`.
-Authentication and other permanent errors stop immediately.
+The provider determines where retries happen. Counts exclude the initial request. A warning can appear while a call is still running. Wait for it to finish before starting a second process.
 
-Each HTTP attempt records its own ID, elapsed time, failure stage, and
-the server request ID when available in the turn's `events.jsonl`.
+| Connection | Automatic recovery | Controls |
+|---|---|---|
+| Direct streaming (`responses`) | Up to 8 retries by default for one request. Transient network errors and HTTP 408, 429, 500, 502, 503 and 504 qualify. | `PACE_RESPONSES_MAX_RETRIES` accepts 0–20. All attempts share the role deadline. |
+| Codex CLI (including `codex-responses`) | PACE configures Codex for 8 request retries and 20 stream retries. If the CLI returns a retryable failure, PACE allows up to 2 additional CLI attempts. | `NL_PROOF_CLI_MAX_RETRIES` can lower the outer limit to 1 or 0. Changing it leaves native CLI recovery in place. |
 
-Ctrl-C stops the owned model/tool processes, preserves partial output and marks the call as interrupted; the CLI exits with code `130`. Parallel workers in that run are cancelled together; completed workers and reserved proof states are retained for `resume`. Other runs continue independently. Operational failures exit with code `2`. A normally completed research run exits with code `0`, even when the mathematical target remains unresolved. `--profile` records timing in the current turn's event log; a timing-write failure does not replace the task's result or interruption. Use `resume` in the same problem directory to continue saved work.
+PACE uses exponential backoff with jitter for direct retries and outer CLI retries, starting around 5 seconds and capped at 60 seconds. Separate retry limits apply at different layers. Setting one to zero affects only that layer.
+
+**Direct connection check.** After three consecutive transient failures, if another retry is available, PACE sends a short probe to the same endpoint and model before resending the full request. The probe can incur a model call. A failed probe pauses the role and saves its conversation and tool results. A resumed conversation may start with a probe. Each HTTP attempt records an ID, elapsed time and failure details in `events.jsonl`, including the server request ID when available.
+
+**When a run stops.** Fix credentials or configuration errors before trying again. An expired role deadline ends the call. After a retry limit, failed probe or interruption, inspect the diagnostic and [resume in the original problem directory](user-guide.md#resume-an-interrupted-turn). Committed steps and reserved proof states remain available. Retrying an unfinished call can incur additional usage.
+
+| CLI outcome | Meaning |
+|---|---|
+| `0` | Normal completion of the command. Read `result` and `target_complete` for mathematics, or `paper_build` for a PDF. |
+| `2` | A command or operational error. Check the diagnostic before resuming a saved task. |
+| `130` | Ctrl-C interrupted the process. PACE stops the workers it owns for this run and preserves completed work. |
+
+## Final assembly
 
 The Director receives separate live counts for proof states and research rounds.
 An unset round cap does not exhaust the budget. The Host checks a budget-based
@@ -139,9 +151,9 @@ and its dispatch remains subject to the call and time limits.
 
 ## Writing tasks
 
-The core exposes `outline`, `report`, `paper-outline` and `paper` over saved research evidence. Report and paper branches are independent. Each request saves the complete writing requirements, resource snapshot and selected outline version. `resume` continues the selected unfinished writing task, then a subsequent resume uses the mathematical checkpoint; writing status and PDF build status are separate from the mathematical `result`.
+`outline` and `report` produce a Markdown report. `paper-outline` and `paper` produce a separate LaTeX manuscript and attempt a PDF build. These commands start explicit requests with their own execution settings and save the instructions, resources and selected outline version. See [writing commands and paths](user-guide.md#write-a-report-or-paper).
 
-The Web application controls user-facing updates, reading copies and download packaging. Core completion does not depend on a generated reader brief.
+`resume` prioritizes the selected unfinished writing request. Once that task has finished, another `resume` selects the mathematical checkpoint. A recorded `FAILED` or `UNAVAILABLE` PDF build ends that attempt. See [build states](user-guide.md#check-the-latest-paper-build) before starting a new request. Writing, PDF compilation and Web downloads leave the mathematical verdict unchanged.
 
 ## ReasAtlas source retrieval
 
@@ -178,7 +190,7 @@ Paper writing snapshots the bundled `neurips_2026.sty` and uses its preprint mod
 
 ## Recovery and task scheduling
 
-PACE isolates per-call Codex configuration while reusing authentication. Personal instructions, memories, plugins and Skills are excluded from automatic discovery. Packaged PACE resources are supplied explicitly. Partial outputs and original stderr are retained, and input mutations are restored before acceptance. Retry settings are described above.
+Partial outputs and original stderr are retained. The host restores protected inputs before accepting a result. See [retry settings and exit codes](#retries-and-interruptions).
 
 Research, proof and writing have their own saved tasks. Runtime events contain factual identities, status and output references. The Web application reads these records to create user updates and reports; a presentation failure does not change the mathematical verdict or repeat completed work.
 
@@ -193,9 +205,9 @@ Host-assigned mechanism identities and deduplication task identities are bound a
 
 ## Responses API
 
-Both providers use `PACE_API_BASE_URL` (an API base URL ending in `/v1`) and
+Both providers use `PACE_API_BASE_URL` (the API base, typically ending in `/v1`) and
 `PACE_API_KEY` from the launching environment. Export the key securely.
-Use an endpoint supporting streaming `POST /responses` and function calls.
+Supply the base without credentials, a query string, fragment or `/responses` suffix. The service must support streaming `POST /responses` and function calls. See the [retry limits](#retries-and-interruptions) for each connection.
 
 | Provider | Execution |
 |---|---|

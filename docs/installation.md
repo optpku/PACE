@@ -5,13 +5,17 @@
 ## Requirements
 
 - Python 3.11 or later. Installation includes `pypdf` for reading PDF sources.
-- Git to clone the release branch below, or a downloaded ZIP of that branch.
-- A macOS/Linux environment, or WSL on Windows. The core uses POSIX file locking (`fcntl`), and batch execution uses Bash and POSIX process-group management.
-- A recent Codex CLI supporting `codex exec --ignore-user-config`, a configured sign-in, and access to the selected model. PACE calls `codex exec`; the Python installation does not install Codex. Custom providers use the explicit [batch configuration](configuration.md#authentication-and-custom-providers).
-- With `--provider responses`, PACE calls a streaming Responses endpoint directly. Codex CLI handles optional context compaction; see [configuration](configuration.md#responses-api).
-- Network access for model inference. Optional source retrieval can also use the network.
+- Git or an extracted source ZIP.
+- macOS, Linux or WSL. PACE uses POSIX file locking, and the batch runner uses Bash and POSIX process groups.
+- Network access and a model available through one of the following connections.
 
-PACE currently invokes Codex with `--dangerously-bypass-approvals-and-sandbox` for unattended file-based tasks. Run it in an environment whose filesystem and command access you intend to grant to the agent. Its working directory is the individual problem workspace.
+| Connection | Setup |
+|---|---|
+| `codex` (default) | Install a recent [Codex CLI](#2-prepare-codex-cli) supporting `codex exec --ignore-user-config` and sign in. |
+| `responses` | [Configure the base URL and key](configuration.md#responses-api). Direct streaming works without Codex CLI. Automatic [context compaction](configuration.md#automatic-compaction) uses the CLI. |
+| `codex-responses` | Install Codex CLI and configure the same URL and key. This route uses the supplied credentials without a personal login fallback. |
+
+PACE invokes Codex CLI with `--dangerously-bypass-approvals-and-sandbox` for unattended file-based tasks. Choose an environment where you can grant that access. Installing the Python package does not install Codex CLI.
 
 ## 1. Install the local source
 
@@ -55,14 +59,14 @@ If Codex is not installed, follow the [official Codex CLI installation guide](ht
 npm install -g @openai/codex
 ```
 
-Check it from the same shell that will run PACE:
+Check the CLI version in the shell that will run PACE. The login check applies to the default provider.
 
 ```bash
 codex --version
 codex login status
 ```
 
-If sign-in is needed, run `codex login` and complete the CLI's interactive instructions. PACE reuses the login while isolating its role calls from personal memories, plugins and directory instructions. For a custom executable, export `CODEX_CLI_PATH` with its absolute path. For a custom Responses-compatible provider, follow [Configuration](configuration.md).
+For the default `codex` provider, run `codex login` if sign-in is needed. PACE isolates role calls from personal memories, plugins and directory instructions. Set `CODEX_CLI_PATH` to use a custom executable. For `codex-responses`, verify the CLI version and [configure the endpoint](configuration.md#responses-api) instead of signing in.
 
 PACE does not load `.env` automatically. Export optional shell variables as described in [Configuration](configuration.md#authentication-and-custom-providers). No key is needed for the local installation checks below.
 
@@ -78,7 +82,7 @@ latexmk -v
 
 The writer keeps `main.tex`, any bibliography and local assets together. PACE compiles from that source directory, writes intermediate files to a temporary directory, and publishes the generated PDF after a successful build.
 
-If tools are unavailable or a build fails, the source remains saved. Repair the toolchain and use `pace resume --run-dir PATH` to retry the selected paper task without rewriting an already committed manuscript.
+If a build stops before recording a final status, `pace resume --run-dir PATH` can finish the pending delivery. A recorded `FAILED` or `UNAVAILABLE` status ends the build attempt. See [how to find and compile the saved source](user-guide.md#check-the-latest-paper-build).
 
 ## 4. Verify the installation without inference
 
@@ -87,17 +91,16 @@ downloads and caches complete documents before returning line or page ranges;
 PDF reading does not require a separate `pdftotext` executable. This is distinct
 from the optional LaTeX toolchain used to build a new paper.
 
-Keep the PACE environment active and use the same shell in which Codex is available:
+Keep the PACE environment active. Check the installed package and command line first.
 
 ```bash
 python -c "import pace; print(pace.__version__)"
 pace --help
 pace run --help
-pace doctor
 pace problems --output outputs --json
 ```
 
-These commands do not call a model. `pace doctor` checks Python, POSIX utilities and Codex compatibility. An executable that exists but cannot run, or exits without a recognizable version, fails the check. These checks do not verify model access or service availability.
+These commands run without inference. If you use Codex CLI, run `pace doctor` as well. It checks Python, POSIX utilities and Codex compatibility. A missing CLI can fail this check even if you only use direct Responses without compaction. Local checks do not test account access or service availability.
 
 Before an explicit paper task, also check the PDF toolchain:
 
@@ -108,7 +111,7 @@ pace doctor --pdf
 This compiles a small document with formulas, cross-references and a bibliography,
 then inspects its fonts. The compiler passes managed by latexmk may take a few minutes.
 
-An empty problem list is expected before your first run. Proceed to the example after the environment checks pass.
+An empty problem list is expected before your first run.
 
 ## 5. Run the included example
 
@@ -127,11 +130,11 @@ From the repository root, follow the [quickstart example](../examples/quickstart
 | `cli_not_found` | Make `codex` available on PATH, or set `CODEX_CLI_PATH`. |
 | `codex_isolation` check fails or `--ignore-user-config` is unrecognized | Update Codex CLI, then rerun `pace doctor`; do not remove the isolation flags. |
 | Login/provider/model error during a run | Check Codex configuration and model access in the same shell. Configuration checks do not verify service availability. |
-| Retry or stream-recovery warning | Allow the bounded recovery attempt to finish; the warning alone does not cancel the call. See [retry settings](configuration.md#authentication-and-custom-providers). |
+| Retry or stream-recovery warning | Wait for the active attempt to finish. Check [provider-specific retry limits](configuration.md#retries-and-interruptions) before changing settings. |
 | Transient service retries exhausted | Resolve the service or connection issue, confirm the previous process has stopped, then [resume the saved turn](user-guide.md#resume-an-interrupted-turn) in the same directory. |
 | Initial Orientation/setup failed | Correct the environment or service problem, then use `resume` in the same directory. Committed initialization results are reused. A changed problem statement requires a new turn or problem ID. |
 | Problem directory already exists | Use `continue` for a new turn or `resume` for an unfinished turn, or choose a new problem ID. |
-| Paper build is `FAILED` or `UNAVAILABLE` | Read `build.json` and `build.log`. Verify `latexmk`, fonts and required TeX packages, then resume the paper task. |
+| Paper build is `FAILED` or `UNAVAILABLE` | Inspect the attempt's `build.json` and `build.log`. Check `latexmk`, fonts and packages. [Compile a copy of the saved source](user-guide.md#check-the-latest-paper-build) or request a new paper. |
 | Tool versions pass but `doctor --pdf` fails | Repair the TeX installation and required packages, then rerun the compilation check. Base classes, styles and fonts must be readable local files; cloud placeholders or an incomplete distribution can pass a version check and still fail compilation. |
 | Missing prompt/Skill after packaging | From a complete source directory, run `python -m pip install --force-reinstall .`; installed resources belong under `pace/resources/`. |
 
@@ -155,12 +158,11 @@ Python executable and optional tool availability to roles; missing optional
 packages do not imply that a theorem is false. A proof-mode run does not require
 TeX unless a paper task is explicitly requested.
 
-The compatible Responses transport uses native file tools and a
+Direct Responses uses file tools and a
 `submit_result` function for structured receipts. Its endpoint must support
 function calling. Only assigned artifact paths are writable; receipt-only calls
 expose no file-writing tool. The Host checks the submitted schema and references.
-Survey alone can fetch public source URLs; this transport does not supply a
-search-engine tool or a shell.
+Only Survey can fetch public source URLs with `fetch_url`. Direct mode provides no shell.
 
 ## Building a release package
 
