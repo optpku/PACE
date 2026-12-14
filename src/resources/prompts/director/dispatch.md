@@ -120,9 +120,12 @@ collaboration evidence, and other substantive research work remain obligations
 under the literal request. Schedule actual unresolved work on the current route;
 never treat an absence list or future writing as completing it.
 
-At most one independent companion task may be added. Both tasks must use only
-committed inputs and must not depend on each other's pending output. Explain
-their independence in `rationale`; otherwise leave `parallel_tasks` empty.
+Prioritize parallel research on ready independent gaps within the Host's
+configured max_parallel_agents limit and remaining budget. Each task must use
+committed inputs and advance a distinct question without depending on another
+task's pending output. Explain the independent value in rationale. Choose the task count
+according to the independent work available and its expected value, and schedule
+dependent steps after their prerequisites are committed.
 Use the Host's current proof-state balance and upper bound rather than total
 model-call counts. One Research or RCI dispatch consumes one proof-state when
 reserved, even if it returns partial work or fails. RCI's internal phases share

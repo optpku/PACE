@@ -101,7 +101,7 @@ without overwriting the thematic overview or changing target acceptance.
 
 ### 1. Install PACE
 
-Requirements are **Python 3.11+** and model access through **Codex CLI** or a [Chat Completions API](docs/configuration.md#chat-completions-api). Installation includes `pypdf` for reading PDF sources. Install Codex separately when using it. Paper PDF builds also need `latexmk` and a XeLaTeX-capable TeX distribution. See the [PDF tools](docs/installation.md#paper-pdf-tools).
+Requirements are **Python 3.11+** and model access through **Codex CLI** or a [Responses API](docs/configuration.md#responses-api). Installation includes `pypdf` for reading PDF sources. Install Codex separately when using it. Paper PDF builds also need `latexmk` and a XeLaTeX-capable TeX distribution. See the [PDF tools](docs/installation.md#paper-pdf-tools).
 
 The commands below use Bash. Run PACE on macOS/Linux or, on Windows, inside WSL; see the [environment requirements](docs/installation.md#requirements).
 

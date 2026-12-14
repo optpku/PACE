@@ -142,7 +142,8 @@ Once a DAG exists, dispatch from its open nodes. At a fork, compare what the
 first open step on each route could establish for the original target. Would
 each still be worth its proof state if the other succeeds? If it fails? When
 both answers are yes in both directions, the inputs are already committed and
-both tickets fit the budget, issue both now using `parallel_tasks`. Give each
+the tickets fit the Host concurrency limit and budget, issue the ready independent
+tickets now using `parallel_tasks`. Give each
 its own objective and inputs; use the existing rationale to explain their
 independent value. When a shared unproved premise or a cheaper discriminating
 test controls the choice, dispatch that step first. After a scoped result,

@@ -366,6 +366,9 @@ def run_specialist(
             snapshot = next((b for b in frozen["bindings"] if b.get("source_ref") == RESEARCH_INDEX_REF), None)
             if snapshot:
                 defaults["registered"] = read_json(root, snapshot["ref"])["obligations"]
+            elif (not base_ref and frozen["obligation_ids"] == ["target"]
+                  and getattr(decision, "next_step_kind", "") == "INITIAL_PLAN"):
+                defaults["initial_target"] = True
 
         def validate_relations():
             if not (root / relations_ref).is_file() and metadata.get("revision_base_ref"):

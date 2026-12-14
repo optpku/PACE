@@ -1,8 +1,7 @@
-"""Observe one Chat Completions HTTP attempt without changing its payload."""
+"""Observe one Responses API HTTP attempt without changing its payload."""
 from __future__ import annotations
 
 import http.client
-import json
 import re
 import socket
 import ssl
@@ -100,24 +99,25 @@ class HTTPAttempt:
                 self.request_id = re.sub(r'[\r\n]', '', value.replace(key, '[REDACTED]'))[:256]
                 break
 
-    def _read(self, response, limit=None):
-        data = bytearray()
-        while limit is None or len(data) < limit:
+    def _chunks(self, response, limit=None):
+        total = 0
+        while limit is None or total < limit:
             length = getattr(response, 'length', None)
             if length == 0:
                 break
             timeout = self.remaining()
             if self.socket is not None:
                 self.socket.settimeout(timeout)
-            size = 64 * 1024 if limit is None else min(64 * 1024, limit - len(data))
+            size = 64 * 1024 if limit is None else min(64 * 1024, limit - total)
             chunk = response.read1(size)
             if not chunk:
                 if length:
-                    raise http.client.IncompleteRead(bytes(data), length)
+                    raise http.client.IncompleteRead(b"", length)
                 break
-            data.extend(chunk)
+            total += len(chunk)
+            self.remaining()
+            yield chunk
         self.remaining()
-        return data
 
     def run(self, request, key):
         opener = urllib.request.build_opener(_HTTPHandler(self), _HTTPSHandler(self))
@@ -131,18 +131,17 @@ class HTTPAttempt:
                 body = ''
                 if not transient:
                     try:
-                        body = self._read(exc.fp, limit=8192).decode('utf-8', errors='replace')
+                        body = b"".join(self._chunks(exc.fp, limit=8192)).decode('utf-8', errors='replace')
                     except (AttributeError, OSError, http.client.HTTPException):
                         body = 'Error response body could not be read.'
                     body = re.sub(r'(?i)Bearer\s+[^\s"\\]+', 'Bearer [REDACTED]',
                                   body.replace(key, '[REDACTED]'))
-            raise HTTPAttemptError(f'Chat Completions returned HTTP {exc.code}', transient, body) from None
+            raise HTTPAttemptError(f'Responses API returned HTTP {exc.code}', transient, body) from None
         with response:
             self._headers(response.status, response.headers, key)
             self.phase = 'read_response'
-            data = self._read(response)
-        self.phase = 'decode_response'
-        return json.loads(data)
+            from pace.runtime.responses_wire import read_stream
+            return read_stream(self._chunks(response))
 
 
 class HTTPAttemptError(RuntimeError):

@@ -250,10 +250,44 @@ def initialize_research_memory(root: Path) -> None:
             raise ValueError(
                 "research target changed within the same turn; restore its original version"
             )
-        # Cross-turn records remain in their owners; only the new target gets a current view.
+        # Archive only navigation and immutable bindings, never the old target's authority.
+        _archive_attempts(root, previous)
     from pace.artifacts.workspace import _write_json_atomic
 
     _write_json_atomic(path, fresh)
+
+
+ATTEMPT_HISTORY = "work/state/attempt_history.json"
+
+
+def _archive_attempts(root, previous):
+    from pace.artifacts.workspace import _write_json_atomic, is_rci_critic_material
+    from pace.contracts.research.memory import binding, read_json
+
+    if not previous.get("attempts"):
+        return
+    history = read_json(root, ATTEMPT_HISTORY) if (root / ATTEMPT_HISTORY).is_file() else {}
+    for item in previous["attempts"]:
+        owner = item["result_ref"]
+        if owner in history:
+            continue
+        folder = Path(owner).parent
+        state_ref = str(folder.parent / "state/director_state.json")
+        if not (root / state_ref).is_file() or owner not in read_json(root, state_ref)["completed_result_refs"]:
+            continue
+        attempt = item["attempt"]
+        refs = [item["change_ref"], attempt.get("obstacle_ref"), attempt.get("reopen_condition_ref")]
+        sources = []
+        for ref in dict.fromkeys(refs):
+            if (ref and Path(ref).is_relative_to(folder) and not is_rci_critic_material(ref)
+                    and (root / ref).is_file()):
+                sources.append(binding(root, ref))
+        history[owner] = {
+            "branch_id": item["branch_id"], "obligation_ids": item["obligation_ids"],
+            "target_ref": previous["target"]["ref"], "attempt": attempt,
+            "change_ref": item["change_ref"], "bindings": sources,
+        }
+    _write_json_atomic(root / ATTEMPT_HISTORY, history)
 
 
 def _recorded_commit_ids(root: Path) -> dict:

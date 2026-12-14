@@ -1,4 +1,4 @@
-"""Execute a Director-selected pair using the existing specialist/verifier path.
+"""Execute a Director-selected batch using the existing specialist/verifier path.
 
 Only the parent schedules. Workers have private checkpoints and unique round
 outputs; they never call a Director or modify the parent state.
@@ -28,6 +28,8 @@ from pace.runtime.processes import cancellable_model_calls
 
 def reserve_batch(engine, state, decision):
     proposed = (replace(decision, parallel_tasks=()), *decision.parallel_tasks)
+    if len(proposed) > engine.max_parallel_agents:
+        raise ValueError("batch exceeds max_parallel_agents")
     slots = (
         engine.max_rounds - state.round_index
         if engine.max_rounds is not None
@@ -213,7 +215,7 @@ def run_batch(engine, state, *, control_context):
 
     with cancellable_model_calls(engine.workdir) as calls:
         with ThreadPoolExecutor(
-            max_workers=2, thread_name_prefix="director-task"
+            max_workers=engine.max_parallel_agents, thread_name_prefix="director-task"
         ) as pool:
             futures = []
             try:

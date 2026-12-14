@@ -38,7 +38,7 @@ def _coerce_decision(value: Any) -> DirectorDecision:
             validate_director_decision,
         )
 
-        validate_director_decision(decision)
+        validate_director_decision(decision, max_parallel_agents=None)
         return decision
     if hasattr(value, "payload") and isinstance(value.payload, Mapping):
         value = value.payload
@@ -46,7 +46,7 @@ def _coerce_decision(value: Any) -> DirectorDecision:
         value = value["decision"]
     if not isinstance(value, Mapping):
         raise DirectorProtocolError("Director handler must return a decision object")
-    return parse_director_decision(value)
+    return parse_director_decision(value, max_parallel_agents=None)
 
 
 def _coerce_persisted_decision(
@@ -114,7 +114,7 @@ def _coerce_persisted_decision(
             "persisted director decision belongs to a different round"
         )
     payload = {field: value[field] for field in fields}
-    decision = parse_director_decision(payload)
+    decision = parse_director_decision(payload, max_parallel_agents=None)
     if value.get("final_assembly") and (
         decision.agent_id != "prover" or decision.parallel_tasks
     ):

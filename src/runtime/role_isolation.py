@@ -50,6 +50,7 @@ class RoleView:
         output_dirs: Iterable[str],
         protocol_files: Iterable[Path],
     ) -> None:
+        directory = directory.resolve()
         self.root = directory / "workspace"
         self.root.mkdir()
         self.workdir = workdir
@@ -186,6 +187,11 @@ class RoleView:
         auth = home / "auth.json"
         if auth.is_symlink():
             grant(auth, ll.READ_FILE, runtime=True)
+        if sys.platform == "darwin":
+            grant(Path(sys.base_prefix) / "lib", ll.RUN_TREE, runtime=True)
+            for name in ("codex-code-mode-host", "codex-exec-server"):
+                grant(Path(executable).resolve().with_name(name), ll.RUN_TREE, runtime=True)
+            return _mac_command(rules, executable, cmd[1:]), env
         policy = json.dumps([(str(location), rights) for location, rights in rules.items()])
         return [sys.executable, "-I", "-S", ll.__file__, policy, executable, *cmd[1:]], env
 
@@ -246,3 +252,29 @@ class RoleView:
                     copies.append((temporary, destination))
             for temporary, destination in copies:
                 temporary.replace(destination)
+
+def _mac_command(rules: dict[Path, int], executable: str, args: list[str]) -> list[str]:
+    """Apply the same declared role view to the CLI and its descendants on macOS."""
+    ll = landlock_exec
+    policy = [
+        "(version 1)(deny default)",
+        "(allow file-read-metadata process-fork sysctl-read mach-lookup ipc-posix-shm-read-data network-outbound)",
+        "(allow signal (target self))",
+        '(allow file-read-data (literal "/") (subpath "/private/etc/ssl") '
+        '(literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") '
+        '(subpath "/private/var/db/timezone") (subpath "/usr/share/zoneinfo"))',
+        '(allow file-read-data file-map-executable (subpath "/System/Library") (subpath "/usr/lib"))',
+        '(allow file-read-data file-write-data (literal "/dev/null"))',
+    ]
+    for path, rights in rules.items():
+        matcher = "subpath" if path.is_dir() else "literal"
+        operations = []
+        if rights & ll.READ_TREE:
+            operations.append("file-read-data")
+        if rights & ll.EXECUTE:
+            operations.extend(("file-map-executable", "process-exec"))
+        if rights & ll.WRITE_FILE:
+            operations.append("file-write*" if path.is_dir() else "file-write-data")
+        if operations:
+            policy.append(f'(allow {" ".join(operations)} ({matcher} {json.dumps(str(path), ensure_ascii=False)}))')
+    return ["/usr/bin/sandbox-exec", "-p", "\n".join(policy), executable, *args]

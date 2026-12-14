@@ -261,8 +261,10 @@ def _validate_config(
     if not str(codex.get("reasoning_effort") or "").strip():
         raise ValueError("config.codex.reasoning_effort must not be empty")
 
-    if str(pipeline.get("provider") or "") not in {"codex", "newapi", "llmmelon"}:
+    if str(pipeline.get("provider") or "") not in {"codex", "newapi", "llmmelon", "responses", "codex-responses"}:
         raise ValueError("config.pipeline.provider is unsupported")
+    if pipeline.get("provider") in {"responses", "codex-responses"} and auth_mode != "api_key":
+        raise ValueError("Responses providers require api_key authentication")
     if pipeline.get("mode") not in {
         None,
         "proof",
@@ -768,6 +770,14 @@ def _subprocess_environment(
     real_codex: str,
 ) -> dict[str, str]:
     environment = os.environ.copy()
+    if pipeline.get("provider") in {"responses", "codex-responses"}:
+        environment.update(
+            PACE_API_BASE_URL=str(credentials["base_url"]), PACE_API_KEY=str(credentials["api_key"]),
+            CODEX_CLI_PATH=real_codex, PACE_COMPACT_CODEX_PATH=real_codex,
+            NL_PROOF_CLI_MAX_RETRIES=str(pipeline["transport_max_retries"]),
+            PACE_RESPONSES_MAX_RETRIES=str(pipeline["transport_max_retries"]),
+        )
+        return environment
     environment["CODEX_CLI_PATH"] = str(RUN_ROOT / "codex_wrapper.sh")
     environment["NL_PROOF_REAL_CODEX"] = real_codex
     environment["NL_PROOF_CODEX_AUTH_MODE"] = str(codex["authentication_mode"])

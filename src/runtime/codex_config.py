@@ -114,7 +114,7 @@ def isolated_codex_environment(
                         temporary.unlink(missing_ok=True)
 
 
-def retry_codex_args() -> list[str]:
+def retry_codex_args(*, base_url="") -> list[str]:
     """One internal recovery profile; custom wrapper endpoints remain selected."""
     custom = os.environ.get("NL_PROOF_CODEX_AUTH_MODE") == "api_key"
     provider = (
@@ -123,7 +123,19 @@ def retry_codex_args() -> list[str]:
         else "pace_openai"
     )
     settings = {}
-    if not custom:
+    if base_url:
+        provider = "pace_responses"
+        settings.update({
+            "model_provider": json.dumps(provider),
+            f"model_providers.{provider}.name": '"PACE Responses"',
+            f"model_providers.{provider}.wire_api": '"responses"',
+            f"model_providers.{provider}.base_url": json.dumps(base_url),
+            f"model_providers.{provider}.env_key": '"PACE_API_KEY"',
+            f"model_providers.{provider}.requires_openai_auth": "false",
+            f"model_providers.{provider}.supports_websockets": "false",
+            "shell_environment_policy.exclude": '["PACE_API_KEY", "OPENAI_API_KEY", "NL_PROOF_CODEX_API_KEY"]',
+        })
+    elif not custom:
         settings.update(
             {
                 "model_provider": json.dumps(provider),

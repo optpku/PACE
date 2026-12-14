@@ -6,13 +6,14 @@
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--provider` | `codex` | `codex`, `newapi`, `llmmelon` use Codex CLI; `chat-completions` uses the compatible API and scoped file tools. |
+| `--provider` | `codex` | `codex`, `newapi`, `llmmelon` use Codex CLI. Use `responses` for direct streaming or `codex-responses` for Codex CLI with a custom API. |
 | `--model` | `gpt-5.6-sol` | Model identifier passed to Codex. Select one your provider exposes. |
 | `--reasoning-effort` | `xhigh` | Provider-supported effort; `none` omits explicit effort and disables reasoning summaries. |
 | `--resource-variant` | model/effort lookup | `standard` or `weak`; explicit selection overrides the lookup on a new turn. |
 | `--mode` | omitted | The first target-location call selects `proof` for direct proving, or `research` for mechanism exploration or uncertainty. Explicit `proof` / `research` overrides selection. A new `continue` turn also selects when omitted; `resume` keeps the saved mode. There is no `auto` value. |
 | `--max-calls` / `--max-seconds` | unset | Soft total-call / cumulative active-time research budget, checked at dispatch boundaries; terminal delivery is separate. |
 | `--max-proof-states` | 5 in proof; analysis-derived in research | Maximum successive proof loops for one target in proof; an upper bound on Orientation's allocation in research. A proof loop writes or revises one complete proof and independently checks it. |
+| `--max-parallel-agents` | `2` | Maximum concurrent specialist tasks in one run. Director autonomously chooses which independent tasks to run together, within this limit and the remaining budget. Dependent work follows its prerequisites, and results receive independent verification. `resume` inherits the saved value or accepts an explicit override. |
 | `--web-search-mode` | `on` | `on`: allow Survey retrieval only; `off`: disable it for every role. Blind probes retain their statement-only local context. |
 | `--web-search-model` | primary model | Model for source-search calls. |
 | `--web-search-reasoning-effort` | primary effort | Effort for source-search calls. |
@@ -63,9 +64,9 @@ Director and general research roles receive a compact Skill index and read the r
 
 The simplest setup uses an already authenticated `codex` executable. The batch template has `authentication_mode: "existing_codex_login"` and empty API fields. `provider` does not configure an endpoint by itself.
 
-PACE isolates each role call from personal Codex context: it reuses authentication while ignoring user configuration and disabling global memories, personal plugins, Apps, hooks, automatic subagents and standalone user Skills. Ordinary roles receive fixed instructions in a PACE-owned `AGENTS.md`; each task supplies its current inputs, outputs and budgets separately. The Director resumes its native session within the same turn, while specialists start fresh sessions. RCI phases retain their invocation-scoped environments. The Chat Completions transport includes the same fixed role instructions in its system message. Writing roles use their request's selected resource snapshot.
+PACE isolates each role call from personal Codex context: it reuses authentication while ignoring user configuration and disabling global memories, personal plugins, Apps, hooks, automatic subagents and standalone user Skills. Ordinary roles receive fixed instructions in a PACE-owned `AGENTS.md`; each task supplies its current inputs, outputs and budgets separately. The Director resumes its native session within the same turn, while specialists start fresh sessions. RCI phases retain their invocation-scoped environments. The Responses transport includes the same fixed role instructions in its system message. Writing roles use their request's selected resource snapshot.
 
-Settings apply only to the child process; no personal configuration files are edited. Use a recent Codex CLI supporting `codex exec --ignore-user-config`; `pace doctor` checks this locally. Custom endpoints must be supplied explicitly through the batch configuration below, rather than inherited from a personal Codex provider profile.
+Settings apply only to the child process; no personal configuration files are edited. Use a recent Codex CLI supporting `codex exec --ignore-user-config`; `pace doctor` checks this locally. Supply the endpoint through the [Responses API settings](#responses-api) or the batch configuration below.
 
 For a custom Responses-compatible service, copy `examples/quickstart/config.example.json` to the ignored `examples/quickstart/config.local.json`, then edit it:
 
@@ -107,8 +108,8 @@ The batch runner sets these from its JSON config. For ordinary CLI use, shell va
 
 Native request and stream recovery allow 8 and 20 retries respectively. Outer transient retries are capped at two; `NL_PROOF_CLI_MAX_RETRIES` can lower that cap and excludes the initial attempt. Retry warnings do not cancel a running call. If retries are exhausted, PACE preserves the checkpoint and partial outputs. Correct authentication or configuration errors before using [resume](user-guide.md#resume-an-interrupted-turn) in the same problem directory.
 
-The `chat-completions` provider defaults to eight retries per request.
-`PACE_CHAT_MAX_RETRIES` accepts 0–20 retries, excluding the initial request.
+The `responses` provider defaults to eight retries per request.
+`PACE_RESPONSES_MAX_RETRIES` accepts 0–20 retries, excluding the initial request.
 Transient transport failures and HTTP 408, 429, 500, 502, 503 and 504 use
 exponential backoff with jitter within the role's time limit. After three
 consecutive failures, a short request checks the same endpoint and model
@@ -171,7 +172,7 @@ mathematical workflow. See the separately supplied Skill for client settings.
 
 ## Paper style
 
-Paper writing snapshots the bundled `neurips_2026.sty` and uses its preprint mode. The source copies that style unchanged and omits a checklist and submission questionnaire. Paper prose defaults to English; an explicit writing request can select a different language. A Chinese problem statement or conversation alone does not change that default.
+Paper writing snapshots the bundled `neurips_2026.sty` and uses its preprint mode. The source copies that style unchanged and omits a checklist and submission questionnaire.
 
 `latexmk -xelatex` builds the saved source and runs the bibliography tools when needed. Chinese prose uses ctex and installed Fandol fonts. `pace doctor --pdf` checks the installed toolchain without model inference. Independent verifiers determine mathematical acceptance.
 
@@ -190,30 +191,131 @@ Scope-review reuse compares the actual question, target, review rules, recorded 
 Host-assigned mechanism identities and deduplication task identities are bound at receipt acceptance. Coverage selects promoted mechanisms, and deduplication returns the assigned tasks with valid predecessor references. A completed task saves its artifact and checkpoint before success is published. Ordinary recovery preserves that commit when later bookkeeping or external presentation is interrupted.
 
 
-## Chat Completions API
+## Responses API
 
-This transport needs no Codex CLI. Set `PACE_API_BASE_URL` to a compatible `/v1`
-endpoint and export `PACE_API_KEY` securely in the launching environment; neither
-value is written into run config. The endpoint must support function tools.
+Both providers use `PACE_API_BASE_URL` (an API base URL ending in `/v1`) and
+`PACE_API_KEY` from the launching environment. Export the key securely.
+Use an endpoint supporting streaming `POST /responses` and function calls.
+
+| Provider | Execution |
+|---|---|
+| `responses` | PACE handles streaming SSE events and dispatches scoped tools locally. |
+| `codex-responses` | Codex CLI uses the supplied base URL and environment key. Personal login fallback and WebSockets are disabled for this provider. |
 
 ```bash
-pace run --provider chat-completions --model YOUR_MODEL --reasoning-effort none \
+pace run --provider responses --model YOUR_MODEL --reasoning-effort xhigh \
   --mode proof --problem examples/quickstart/EVEN_SQUARE.md \
   --problem-id api-smoke --output outputs --web-search-mode off
 ```
 
-The model receives scoped `read_file`, `search_file`, `write_file` and `list_files` tools.
-There is no shell or arbitrary code execution. Survey alone can `fetch_url` when
-retrieval is on. This is a general Chat Completions transport, with no special
-model-name routing. The requested effort is sent to the provider; its
-interpretation depends on that provider. PACE adds no fixed tool-step count or
-output-token cap; normal execution budgets, the configured timeout and provider
-limits still apply. Network retries repeat
-only the failed HTTP request, never tools already executed. The normal PACE
-receipt checks, independent mathematical review and saved task recovery apply.
-`pace doctor` checks the default Codex environment; it is not an API credential test.
-Replace `YOUR_MODEL` with the endpoint's model identifier. `none` omits the optional
-reasoning-effort parameter; select a supported effort when the endpoint accepts it.
+For the CLI route, replace the provider with `codex-responses`. For batch runs,
+set `pipeline.provider` to the same selection and `codex.authentication_mode`
+to `api_key`. Set the base URL, key, model, effort and real CLI path in the
+local configuration. Keep secrets out of tracked files. The batch wrapper remains
+available for the other CLI providers. Independent CLI roles use a separate
+file view enforced by macOS sandbox profiles or Linux Landlock.
+
+When resuming pre-migration work, select `pace resume --run-dir RUN_DIR --provider responses`.
+Old provider names are rejected. An interrupted direct conversation can continue
+when its original task, role, inputs, model, effort, endpoint and file-tool
+contract match. The two providers have separate native conversation formats.
+
+### Direct execution
+
+PACE sends `stream=true` and `store=false` and replays local history including
+encrypted reasoning items when supplied. Tool calls take effect only after
+`response.completed`. A broken stream can retry without replaying completed
+tools. The local journal is `chat.json`. Server retention depends on the provider.
+The effort `none` omits explicit reasoning effort. The Host still checks final
+receipts and independent mathematical reviews.
+
+On macOS, the `math` extra enables `run_python` with SymPy and mpmath for
+Research, whole-proof writing, the RCI exploration and refutation phases,
+Finding Verifier, Auditor and Kernel. Each experiment runs in a fresh process
+without workspace access, network or shell. The default timeout is 15 seconds,
+with a 30-second ceiling and a 24,000-byte output limit. The tool is unavailable
+when the platform or packages do not support this execution path. Experiments
+are provisional evidence. Only Survey may use `fetch_url`.
+
+`search_memory` navigates committed findings, obligations, attempts and
+verification progress in permitted research roles. Follow the source and
+receipt for the exact checked scope. Declared-only calls, blind probes and
+independent reviewers have no memory search. Checked premises are revalidated
+transitively when reused. Alternative premise groups retain their original
+meaning. Only the checked premises explicitly recorded during review form dependency edges.
+
+### Research scheduling
+
+Director chooses independent tasks within the concurrency and budget limits.
+Each batch uses one frozen input snapshot. The parent publishes evidence
+after all required handoffs are complete. Local reviews run in parallel up to
+the configured limit, following manuscript dependencies and citations.
+Applications of one manuscript stay together. The final Auditor and Kernel
+retain their original authority.
+
+### Retrieval and notation
+
+`search_memory` ranks accessible proof text, statements, prior attempts and
+failure evidence using BM25. Results include direct consumers and transitive
+upstream IDs for catalogued facts. When changing turns, PACE retains links to
+committed obstacles and reopening conditions. They are search context for
+the new target. For shared symbols, authors can include this kind of block
+in a manuscript. The Host compares declarations and surfaces differences to
+Director. This is a review aid and cannot prove that two definitions agree.
+
+```pace-definitions
+[{"symbol":"F","definition":"finite family","scope":"all cycles","depends_on":"degree","quantifiers":"exists F for every cycle","assumptions":"fixed degree"}]
+```
+
+Search declarations with `search_memory(kind="definition")`. Conflicting
+entries retain their original source paths and have `compare_scopes=true`.
+
+### Challenging a verified finding
+
+Use the current finding ID or an exact published source path. Changes require
+the workspace execution lock. Historical receipts stay intact.
+
+```bash
+pace facts list --run-dir "$RUN"
+pace facts challenge --run-dir "$RUN" --fact "$ID" --reason "Uniformity needs checking"
+pace facts clear --run-dir "$RUN" --fact "$ID" --reason "Uniform choice justified in the submitted argument"
+pace facts revoke --run-dir "$RUN" --fact "$ID" --reason "Counterexample to the stated bound"
+```
+
+The last two commands illustrate different decisions. A challenge temporarily
+suspends reuse. Revocation requires a new independently verified version.
+Recorded downstream uses receive `NEEDS_RECHECK`. Unrelated branches stay
+available. PACE follows recorded premise links and cannot infer unrecorded
+dependencies from prose. Existing reports describe their original verification
+and are not retroactively rewritten.
+
+### Verification in both resource variants
+
+Both `standard` and `weak` freeze the original manuscripts, receipts and
+declared premises for standalone findings and scoped applications. The weak
+variant retains its detailed review, including a separate explanation for
+each requested application. A reusable result must state its exact claim,
+hypotheses and scope in `summary`. An independent review can read only its
+declared inputs and explicitly assigned archive files.
+
+PACE checks upstream versions before dispatch, on acceptance and on reuse.
+Changing or removing an upstream file blocks a dependent claim. An
+unrelated application in the same review can still use its own evidence.
+Research can search across turns. A result for a different target remains
+context only. Neither memory search nor computation grants a proof verdict.
+
+### Automatic compaction
+
+At `PACE_RESPONSES_CONTEXT_CHARS` (default 160000 serialized characters,
+0 disables it), PACE passes completed exchanges to the installed Codex CLI
+through `app-server` and `thread/compact/start`. Set `PACE_COMPACT_CODEX_PATH` to
+select the executable. This operation uses the same configured endpoint, model
+and effort and can incur an additional model request. The temporary Codex home
+has no personal login. The original task, corrections and recent exchanges
+remain visible. Use `recall_context` to recover an indexed exchange. The local
+summary cache is bound to the exact journal prefix. If compaction fails, PACE
+logs the failure and keeps the previous view, which may exceed the provider's
+context limit. The CLI route uses its own native session compaction.
 
 `fetch_url` downloads the full source into the assigned Survey's
 `sources/web_cache/`, retaining its URL, version bytes and SHA-256 hash.

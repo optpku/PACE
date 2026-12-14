@@ -72,6 +72,40 @@ def snapshot_verified_progress(workdir: Path, *, snapshot_ref: str) -> str:
     return snapshot_ref
 
 
+def relation_matches_kernel(root: Path, relation: dict, resolved: dict) -> bool:
+    """Resolve the exact local PASS, even when the whole proof did not pass."""
+    from pace.contracts.proof.binding import resolve_verification_binding
+
+    dependency = relation["verified_dependency"]
+    try:
+        index = dependency["relation_index"]
+        if type(index) is not int or index < 0:
+            return False
+        key = tuple(dependency[k] for k in ("proof_id", "proof_ref", "target_contract_id", "verification_ref"))
+        if key not in resolved:
+            resolved[key] = resolve_verification_binding(
+                root, verification_binding_ref=str(Path(key[3]).with_name("verification_binding.json")),
+                proof_id=key[0], proof_ref=key[1], target_contract_id=key[2], verification_ref=key[3],
+            )
+        review = resolved[key]
+        kernel = review["kernel"]
+        original = dict(one_or_many_dict_rows(kernel["relation_checks"])[index])
+        if kernel.get("schema_version") == COMPACT_KERNEL_VERSION:
+            original["relation_id"] = compact_relation_id(original)
+        return (
+            review["binding"]["kernel_ref"] == dependency["kernel_ref"]
+            and original.get("status") == "PASS" and original.get("reuse_authorized") is True
+            and all(original.get(k) == v for k, v in relation.items()
+                    if k not in {"verified_dependency", "proof_id", "verification_ref",
+                                 "target_contract_ref", "target_contract_id"})
+            and all(relation.get(k) == v for k, v in original.items())
+            and all(relation.get(k) == dependency[k]
+                    for k in ("proof_id", "verification_ref", "target_contract_ref", "target_contract_id"))
+        )
+    except (OSError, KeyError, TypeError, IndexError, ValueError):
+        return False
+
+
 def stage_verified_progress(
     workdir: Path,
     *,

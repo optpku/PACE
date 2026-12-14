@@ -105,6 +105,7 @@ class DirectorDecision:
     stop_reason: str = ""
     review_uses: tuple[tuple[str, tuple[str, ...] | None], ...] = ()
 
+
     @property
     def proof_state_cost(self) -> int:
         return int(self.action is DirectorAction.DISPATCH and self.agent_id in PROOF_STATE_AGENT_IDS)
@@ -161,6 +162,7 @@ class DirectorProtocolError(ValueError):
 def director_decision_schema(
     *, survey_calls_remaining: int = MAX_SURVEY_CALLS, memory_enabled: bool = False,
     standard: bool = False, scope_aware: bool = False,
+    max_parallel_agents: int = 2,
 ) -> dict[str, Any]:
     """Describe scheduling fields; input paths are reading suggestions."""
 
@@ -213,7 +215,7 @@ def director_decision_schema(
             "research_problem_ref": task_fields["research_problem_ref"],
             "parallel_tasks": {
                 "type": "array",
-                "maxItems": 1,
+                "maxItems": max_parallel_agents - 1,
                 "items": closed_object(
                     task_fields, required=("agent_id", "prompt_brief") if scope_aware else ("action", "agent_id", "prompt_brief")
                 ),
@@ -281,7 +283,8 @@ def specialist_spec(agent_id: str) -> SpecialistSpec:
 
 
 def parse_director_decision(
-    payload: Mapping[str, Any], *, errors: list[DirectorProtocolError] | None = None
+    payload: Mapping[str, Any], *, errors: list[DirectorProtocolError] | None = None,
+    max_parallel_agents: int | None = 2,
 ) -> DirectorDecision:
     """Parse one scheduling response; agents choose mathematical guidance."""
 
@@ -316,9 +319,11 @@ def parse_director_decision(
             return convert(default, field)
 
     companions = payload.get("parallel_tasks", [])
-    if not isinstance(companions, list) or len(companions) > 1:
+    if not isinstance(companions, list) or (
+        max_parallel_agents is not None and len(companions) >= max_parallel_agents
+    ):
         exc = DirectorProtocolError(
-            "parallel_tasks permits at most one independent companion",
+            "parallel_tasks must be an array within the configured agent limit",
             field="parallel_tasks",
         )
         if errors is None:
@@ -385,7 +390,7 @@ def parse_director_decision(
         research_operation=read("research_operation", _text, ""),
         research_problem_ref=read("research_problem_ref", _text, ""),
     )
-    issues = _decision_errors(decision)
+    issues = _decision_errors(decision, max_parallel_agents=max_parallel_agents)
     if errors is None:
         error = next(issues, None)
         if error is not None:
@@ -395,21 +400,24 @@ def parse_director_decision(
     return decision
 
 
-def validate_director_decision(decision: DirectorDecision) -> None:
+
+def validate_director_decision(
+    decision: DirectorDecision, *, max_parallel_agents: int | None = 2
+) -> None:
     """Check only Host-owned scheduling invariants."""
     if not isinstance(decision, DirectorDecision):
         raise DirectorProtocolError("decision must be a DirectorDecision")
-    error = next(_decision_errors(decision), None)
+    error = next(_decision_errors(decision, max_parallel_agents=max_parallel_agents), None)
     if error is not None:
         raise error
     for index, task in enumerate(decision.parallel_tasks):
         try:
-            validate_director_decision(task)
+            validate_director_decision(task, max_parallel_agents=max_parallel_agents)
         except DirectorProtocolError as exc:
             raise exc.for_companion(index) from exc
 
 
-def _decision_errors(decision: DirectorDecision):
+def _decision_errors(decision: DirectorDecision, *, max_parallel_agents: int | None = 2):
     if decision.action is DirectorAction.STOP:
         if decision.stop_reason and decision.stop_reason not in DIRECTOR_STOP_REASONS:
             yield DirectorProtocolError("unsupported stop_reason", field="stop_reason")
@@ -488,9 +496,9 @@ def _decision_errors(decision: DirectorDecision):
                 "Updating a route requires concrete change_refs", field="change_refs"
             )
 
-    if len(decision.parallel_tasks) > 1:
+    if max_parallel_agents is not None and len(decision.parallel_tasks) >= max_parallel_agents:
         yield DirectorProtocolError(
-            "at most two tasks may run concurrently", field="parallel_tasks"
+            f"at most {max_parallel_agents} tasks may run concurrently", field="parallel_tasks"
         )
     for index, companion in enumerate(decision.parallel_tasks):
         if companion.action is not DirectorAction.DISPATCH or companion.parallel_tasks:
@@ -498,7 +506,10 @@ def _decision_errors(decision: DirectorDecision):
                 "parallel tasks must be non-nested dispatches",
                 field=f"parallel_tasks/{index}",
             )
-        if decision.agent_id == companion.agent_id == "planner":
+        if companion.agent_id == "planner" and any(
+            task.agent_id == "planner"
+            for task in (decision, *decision.parallel_tasks[:index])
+        ):
             yield DirectorProtocolError(
                 "a batch can have at most one Planner", field=f"parallel_tasks/{index}"
             )

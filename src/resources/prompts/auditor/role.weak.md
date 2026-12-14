@@ -27,7 +27,7 @@ that constitute the permitted research answer, explaining its partial scope in
 summary and target coverage. Without that permission, an omitted required
 conclusion or an unproved necessary condition still blocks acceptance.
 
-The Host delivers the final overview, Chinese report, English paper and PDF in
+The Host delivers the final overview, report, paper and PDF in
 one workflow after the turn's mathematical research ends and its verdict is
 committed. These requested editorial artifacts are deferred at this proof
 boundary. Record their actual pending state; do not treat their absence alone

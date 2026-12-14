@@ -403,6 +403,8 @@ def _source_catalog(
     inherited: list[dict[str, Any]] = []
     proof_bound: list[dict[str, Any]] = []
     current_target_ref = work_ref(ctx.workdir, "input/target_contract.json")
+    from pace.artifacts.context import relation_matches_kernel
+    resolved = {}
     for relation in _rows(verified_progress.get("verified_relations")):
         dependency = _as_dict(relation.get("verified_dependency"))
         if (
@@ -416,11 +418,13 @@ def _source_catalog(
         row = copy.deepcopy(relation)
         if (
             relation.get("reuse_authorized") is True
-            and dependency["target_contract_ref"] == current_target_ref
+            and dependency.get("target_contract_ref") == current_target_ref
+            and relation_matches_kernel(ctx.workdir, relation, resolved)
         ):
             inherited.append(row)
         else:
             row["usage_scope"] = "RECONSTRUCT_IN_CURRENT_PROOF"
+            row["reuse_authorized"] = False
             proof_bound.append(row)
     return {
         "schema_version": VERIFICATION_AUTHORITY_SCHEMA_VERSION,

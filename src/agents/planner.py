@@ -87,6 +87,7 @@ def build_delivery_instructions(
         )
     if standard_research(workdir):
         from pace.contracts.research.memory import (
+            ROOT_ROUTE_GUIDANCE,
             ROUTE_CLAIM_FIELDS, ROUTE_OBLIGATION_SCHEMA, ROUTE_RELATIONS_SCHEMA, ROUTE_SOURCE_FIELDS,
         )
 
@@ -96,7 +97,7 @@ def build_delivery_instructions(
             "\n\nroute_relations.json accepts " + ", ".join(ROUTE_RELATIONS_SCHEMA["properties"]) + ". "
             "For a new or redefined obligation write " + ", ".join(ROUTE_CLAIM_FIELDS) + ". "
             "The Host can fill " + ", ".join(ROUTE_SOURCE_FIELDS) + ". "
-            "The optional node fields are " + ", ".join(optional) + "."
+            "The optional node fields are " + ", ".join(optional) + ". " + ROOT_ROUTE_GUIDANCE
         )
         return render_prompt_template(
             "planner/relations.md", workdir=workdir, common=common, folder=Path(output_ref).parent

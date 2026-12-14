@@ -28,8 +28,10 @@ an unsuccessful literature search does not establish a negative result.
 Return an ordinary JSON object with `stage_status` (`PASS` or `MATH_FAIL`) and
 concise mathematical evidence. Set the optional manuscript-level
 `reuse_authorized` field to true only for an explicitly authorized standalone
-result. Omission preserves the mathematical verdict and leaves the manuscript
-unpublished. Include the statement and conditions actually checked,
+result. For an authorized result, provide a nonempty `summary` with the exact
+claim, hypotheses and scope. Check each supplied upstream manuscript and its
+bound review before relying on it. Omission of reuse authorization preserves
+the mathematical verdict and leaves the manuscript unpublished. Include the statement and conditions actually checked,
 dependencies, scope relative to the original target, and any concrete gap.
 Use `VERIFIER_ERROR` when you cannot perform the check. Mathematical evidence is
 prompt-defined. Your approval remains independent of the publication comparison

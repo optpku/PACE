@@ -565,9 +565,13 @@ class DirectorHarness:
             ws.path(ws.work_ref("state/research_execution_policy.json")).read_text()
         )
 
+        policy["max_parallel_agents"] = self.config.max_parallel_agents
+        ws.write_json(ws.work_ref("state/research_execution_policy.json"), policy)
+
         def director(**kwargs: Any) -> Any:
             result = run_global_director(
                 llm=self._director_llm(),
+                max_parallel_agents=self.config.max_parallel_agents,
                 workdir=ws.root,
                 target_contract_id=target_contract_id,
                 input_refs=kwargs.get("input_refs") or (),
@@ -601,6 +605,7 @@ class DirectorHarness:
         from pace.agents.reporter import run_research_reporter
 
         return DirectorLedEngine(
+            max_parallel_agents=self.config.max_parallel_agents,
             workdir=ws.root,
             director=director,
             composer=compose_prompt,
@@ -613,7 +618,7 @@ class DirectorHarness:
             target_contract_id=target_contract_id,
             max_proof_states=max_proof_states,
             max_rounds=policy.get("max_rounds"),
-            review_findings=partial(check_stage_findings, llm=llm),
+            review_findings=partial(check_stage_findings, llm=llm, max_parallel_agents=self.config.max_parallel_agents),
             commit_memory=self.commit_memory,
             commit_results=self.commit_results,
             reporter=lambda result_ref: run_research_reporter(

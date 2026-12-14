@@ -1263,7 +1263,7 @@ class AssignmentExecutor:
         exc: Exception,
     ) -> DirectorLedState:
         safe_round = max(1, int(round_index or 1))
-        diagnostic_ref = self._round_ref(safe_round, "diagnostics.json")
+        diagnostic_ref = self._round_ref(safe_round, "batch_diagnostics.json" if phase == "PENDING_BATCH" else "diagnostics.json")
         diagnostic: dict[str, Any] = {
             "schema_version": DIRECTOR_LED_ROUND_SCHEMA_VERSION,
             "round_index": safe_round,

@@ -1,4 +1,4 @@
-"""Chat Completions transport with workspace-scoped file tools."""
+"""Responses API transport with workspace-scoped file tools."""
 
 from __future__ import annotations
 
@@ -29,6 +29,9 @@ from pace.artifacts.workspace import (
     path_has_symlink_component,
     work_ref,
 )
+from pace.runtime import math_tool
+from pace.runtime.chat_compaction import ChatView, codex_compact, recall
+from pace.runtime.chat_memory import MEMORY_ROLES, search_memory
 from pace.runtime.chat_http import (
     HTTPAttempt,
     HTTPAttemptError,
@@ -36,6 +39,7 @@ from pace.runtime.chat_http import (
     network_failure,
     remaining_seconds,
 )
+from pace.runtime.role_isolation import BLIND_PROBE_ROLES, ISOLATED_ROLES, readable_role_ref
 from pace.runtime.sources import fetch_source, read_source, search_source
 
 from .llm import (
@@ -101,18 +105,10 @@ def _send_http(request, key, deadline, request_id, number, *, probe=False):
     body = ""
     try:
         response = attempt.run(request, key)
-        choices = response.get("choices") if isinstance(response, dict) else None
-        if (
-            not isinstance(choices, list)
-            or not choices
-            or not isinstance(choices[0], dict)
-            or not isinstance(choices[0].get("message"), dict)
-        ):
-            raise HTTPAttemptError(
-                "Chat Completions response has no first message", False
-            )
+        metadata["usage"] = response["usage"]
+        metadata["response_id"] = response["response_id"]
         if probe:
-            content = choices[0]["message"].get("content")
+            content = response["message"].get("content")
             if not isinstance(content, str) or not content.strip():
                 raise HTTPAttemptError(
                     "short recovery probe did not return a completion", False
@@ -123,7 +119,7 @@ def _send_http(request, key, deadline, request_id, number, *, probe=False):
     except (OSError, ValueError, http.client.HTTPException) as exc:
         error_type, transient = network_failure(exc)
         failure = (
-            f"Chat Completions failed during {attempt.phase} ({error_type})",
+            f"Responses API failed during {attempt.phase} ({error_type})",
             error_type,
             transient,
         )
@@ -186,7 +182,7 @@ def _same_navigation_snapshot(root, ref, path, saved_text):
     )
 
 
-def _resume_messages(root, directory, context, capabilities, initial):
+def _resume_messages(root, directory, context, capabilities, initial, *, legacy=None):
     """Continue an interrupted conversation in this exact task, never another role's."""
     from pace.artifacts.calls import call_directory
     from pace.artifacts.events import read_events
@@ -237,15 +233,26 @@ def _resume_messages(root, directory, context, capabilities, initial):
                 "reasoning_effort_requested",
                 "read_scope",
             )
+            # Permit only the exact old file-tool contract to gain the new
+            # local tools. Never relax role, provider, input or output checks.
+            upgrade = bool(legacy and old_caps.get("request_contract") == legacy["request_contract"]
+                           and old_caps.get("tools") == legacy["tools"]
+                           and messages[0]["content"] == legacy["system"])
+            if upgrade and old_caps.get("provider") == "chat-completions":
+                # Decode a pre-migration journal only after explicit selection
+                # of the new provider. No legacy network route is available.
+                old_caps["provider"] = "responses"
+            expected = legacy if upgrade else capabilities
             if not correction:
-                keys += ("tools", "required_refs", "archive_refs")
+                keys += ("required_refs", "archive_refs")
             same_contract = (
                 (
                     "write_file" not in capabilities["tools"]
-                    and set(capabilities["tools"]) <= set(old_caps["tools"])
+                    and set(expected["tools"]) <= set(old_caps["tools"])
                 )
                 if correction
-                else old_caps["request_contract"] == capabilities["request_contract"]
+                else (old_caps["request_contract"] == expected["request_contract"]
+                      and old_caps["tools"] == expected["tools"])
             )
             if (
                 any(old_caps.get(k) != capabilities.get(k) for k in keys)
@@ -256,6 +263,8 @@ def _resume_messages(root, directory, context, capabilities, initial):
                         "selected conversation's execution contract changed"
                     )
                 continue
+            if upgrade:
+                messages[0] = initial[0]
             if not explicit_ref and messages[:2] != initial:
                 continue
             if explicit_ref and not correction and messages[0] != initial[0]:
@@ -284,6 +293,9 @@ def _resume_messages(root, directory, context, capabilities, initial):
                     reads.append(
                         (args["path"], value.get("source_sha256"), value.get("content"))
                     )
+                elif function["name"] == "search_memory":
+                    if search_memory(tools, **args) != value:
+                        raise ValueError("saved research memory selection changed")
                 elif function["name"] == "fetch_url" and value.get("artifact_ref"):
                     original_ref = value["artifact_ref"]
                     reads.append(
@@ -312,7 +324,13 @@ def _resume_messages(root, directory, context, capabilities, initial):
                 ):
                     raise ValueError(f"saved conversation input changed: {ref}")
             for ref, content in writes.items():
-                if tools.path(ref).read_text() != content:
+                path = tools.path(ref)
+                if not path.exists():
+                    # Recovery may archive an uncommitted draft before the
+                    # native conversation resumes. Restore its acknowledged
+                    # write through the current output-permission checks.
+                    tools.execute("write_file", {"path": ref, "content": content})
+                if path.read_text() != content:
                     raise ValueError(f"saved conversation output changed: {ref}")
             if correction:
                 last = messages[-1]
@@ -337,6 +355,30 @@ def _resume_messages(root, directory, context, capabilities, initial):
                         )
                 messages[0] = initial[0]
                 messages.append(initial[1])
+            elif same_task and record.get("status") == "REPRESENTATION_FAILED":
+                # A rejected receipt is not a completed semantic call. On an
+                # explicit continuation, retain the journal and ask the model
+                # to repair it instead of replaying the rejected submission.
+                diagnostics = record.get("error", {}).get("diagnostics", [])
+                for call in messages[-1].get("tool_calls") or []:
+                    if call["function"]["name"] != "submit_result":
+                        raise ValueError("rejected receipt has unfinished artifact tools")
+                    messages.append({
+                        "role": "tool", "tool_call_id": call["id"],
+                        "content": json.dumps({"error": "Receipt rejected by Host", "diagnostics": diagnostics}),
+                    })
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Resume the receipt correction from the existing artifacts. "
+                        "The previous receipt failed Host validation: "
+                        + json.dumps(diagnostics, ensure_ascii=False)
+                        + ". Repair only invalid control fields and references. "
+                        "Preserve all valid premises from the original receipt, using their "
+                        "normalized supplied references. Keep the action and valid fields unchanged. "
+                        "Do not repeat research, rewrite mathematical artifacts, or invent evidence."
+                    ),
+                })
             append_event(
                 root,
                 "CHAT_CONVERSATION_RESUMED",
@@ -354,6 +396,12 @@ def _resume_messages(root, directory, context, capabilities, initial):
                     or diagnostics.get("recovery_probe_failed") is True
                 )
             _write_json_atomic(directory / "chat.json", messages)
+            cache = chat.with_name("compaction.json")
+            if not correction and not upgrade and cache.is_file():
+                try:
+                    _write_json_atomic(directory / "compaction.json", json.loads(cache.read_text()))
+                except (OSError, ValueError):
+                    pass  # Recompute the disposable projection from the verified journal.
             return messages
     return initial
 
@@ -453,6 +501,35 @@ FETCH_TOOL = _tool(
 )
 
 
+MATH_TOOL = _tool(
+    "run_python",
+    "Execute one fresh isolated Python experiment with sympy and mpmath. Print results. "
+    "No workspace, network, shell or persistent variables. Default 15s, maximum 30s and 24000 output bytes. "
+    "Use repeated calls to test hypotheses, revise failed calculations and reproduce candidate counterexamples. "
+    "Experiments alone cannot authorize a mathematical claim.",
+    {"code": {"type": "string"}, "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 30}},
+    ["code"],
+)
+MEMORY_TOOL = _tool(
+    "search_memory",
+    "Find committed prior attempts, blockers, checked sources and their dependencies or consumers. "
+    "Rank full proofs and failure evidence with BM25. Search by mathematical terms, symbol or obligation ID. Results are navigation only. Check original scope and receipt.",
+    {"query": {"type": "string"}, "offset": {"type": "integer"},
+     "kind": {"type": "string", "enum": ["all", "finding", "obligation", "attempt", "progress", "definition"]}},
+    [],
+)
+RECALL_TOOL = _tool(
+    "recall_context", "Read an original exchange by message index after Codex compaction. Page using next_offset.",
+    {"index": {"type": "integer"}, "offset": {"type": "integer"}}, ["index"],
+)
+
+
+def _contract(base_url, tool_specs, read_scope):
+    return hashlib.sha256(json.dumps(
+        {"base_url": base_url, "tool_specs": tool_specs, "read_scope": read_scope}, sort_keys=True,
+    ).encode()).hexdigest()
+
+
 class WorkspaceTools:
     def __init__(self, root, context, *, web_search=False, timeout_seconds=None):
         self.root = Path(root).resolve()
@@ -460,11 +537,8 @@ class WorkspaceTools:
         self.outputs = set(filter(None, context.get("output_refs", ())))
         self.output_dirs = tuple(filter(None, context.get("output_dirs", ())))
         self.role = str(context.get("role", "")).upper()
-        self.declared_only = context.get("read_scope") == "declared"
-        self.blind = self.role in {
-            "RCI_BLIND_PROVER_PROBE",
-            "RCI_REFUTE_PROVER_PROBE",
-        }
+        self.declared_only = self.role in ISOLATED_ROLES or context.get("read_scope") == "declared"
+        self.blind = self.role in BLIND_PROBE_ROLES
         self.archives = (
             set() if self.blind else set(filter(None, context.get("archive_refs", ())))
         )
@@ -481,6 +555,14 @@ class WorkspaceTools:
 
         for ref in self.archives:
             public_file(self.root, ref)
+        self.can_compute = self.role in math_tool.MATH_ROLES and math_tool.available()
+        self.can_search_memory = self.role in MEMORY_ROLES and not self.declared_only and not self.blind
+        if self.can_search_memory:
+            from pace.runtime.chat_memory import prior_attempts
+
+            self.prior_attempts = tuple(prior_attempts(self.root))
+            self.archives.update(ref for item in self.prior_attempts for ref in item["prior_refs"])
+        self.messages = []
         self.web = web_search and self.role == "SURVEY"
         self.timeout_seconds = timeout_seconds
         sources = next(
@@ -517,9 +599,9 @@ class WorkspaceTools:
         return path
 
     def readable(self, ref):
-        if (
-            self.role in INDEPENDENT_REVIEW_ROLES or self.role == "RESEARCH_REPORTER"
-        ) and is_rci_critic_material(ref):
+        if self.role in ISOLATED_ROLES and not readable_role_ref(self.role, Path(ref)):
+            return False
+        if self.role == "RESEARCH_REPORTER" and is_rci_critic_material(ref):
             return False
         if ref in self.inputs or ref in self.outputs:
             return True
@@ -558,6 +640,14 @@ class WorkspaceTools:
         )
 
     def execute(self, name, args):
+        if name == "run_python":
+            if not self.can_compute:
+                raise ValueError("no computation tool in this role")
+            return math_tool.run_python(**args, root=self.root, deadline=(_request_context.get() or {}).get("deadline"))
+        if name == "search_memory":
+            return search_memory(self, **args)
+        if name == "recall_context":
+            return recall(self.messages, **args)
         if name == "fetch_url":
             if not self.web:
                 raise ValueError("only Survey may retrieve sources")
@@ -648,7 +738,7 @@ class WorkspaceTools:
 
 
 @dataclass
-class ChatCompletionsLLM(CodexLLM):
+class ResponsesLLM(CodexLLM):
     """Reuse the existing semantic ledger and failure handling, replacing only transport."""
 
     base_url: str = ""
@@ -659,20 +749,17 @@ class ChatCompletionsLLM(CodexLLM):
         key = os.environ.get(self.api_key_env, "")
         if not key:
             raise ValueError(f"{self.api_key_env} is required")
-        base_payload = {"model": self.model, "stream": False}
-        if self.reasoning_effort != "none":
-            base_payload["reasoning_effort"] = self.reasoning_effort
+        from pace.runtime.responses_wire import payload as responses_payload
 
         def make_request(request_messages, request_tools):
-            payload = {**base_payload, "messages": request_messages}
-            if request_tools:
-                payload["tools"] = request_tools
+            payload = responses_payload(self.model, self.reasoning_effort, request_messages, request_tools)
             return urllib.request.Request(
-                self.base_url.rstrip("/") + "/chat/completions",
+                self.base_url.rstrip("/") + "/responses",
                 data=json.dumps(payload, ensure_ascii=False).encode(),
                 headers={
                     "Authorization": "Bearer " + key,
                     "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
                 },
             )
 
@@ -803,30 +890,50 @@ class ChatCompletionsLLM(CodexLLM):
                 encoding="utf-8"
             )
             system = instructions + "\n\n" + system
+        read_scope = "declared" if tools.declared_only else ledger_context.get("read_scope", "")
+        legacy = {
+            "system": system, "tools": [t["function"]["name"] for t in tool_specs],
+            "request_contract": _contract(self.base_url, tool_specs, read_scope),
+        }
+        tool_specs.append(RECALL_TOOL)
+        if tools.can_compute:
+            tool_specs.append(MATH_TOOL)
+            guidance = (
+                "Independently derive and recompute sensitive steps. Check hypotheses, degeneracies and error bounds. "
+                if tools.role in INDEPENDENT_REVIEW_ROLES else
+                "For useful experiments predict an outcome, run code, inspect the result and refine the argument. "
+                "For a potential counterexample verify all hypotheses and the failure exactly or with certified bounds. "
+            )
+            system = system.replace(
+                "There is no shell or code execution tool.",
+                "Only run_python offers isolated computation. " + guidance
+                + "Document reproducible evidence in assigned artifacts. Computation never grants proof authority.",
+            )
+        if tools.can_search_memory:
+            tool_specs.append(MEMORY_TOOL)
+            system += " Use search_memory to recover prior approaches and exact dependencies before repeating work."
+            if tools.role in {"RESEARCH", "PLANNER"}:
+                system += (
+                    " Record shared notation in a fenced pace-definitions JSON array. Use the string fields "
+                    "symbol, definition, scope, depends_on, quantifiers and assumptions. Compare scopes "
+                    "with search_memory(kind='definition')."
+                )
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": prompt},
         ]
         capabilities = {
-            "provider": "chat-completions",
+            "provider": "responses", "stream": True,
             "base_url": self.base_url,
-            "read_scope": ledger_context.get("read_scope", ""),
+            "read_scope": read_scope,
             "model": self.model,
             "tools": [t["function"]["name"] for t in tool_specs],
             "reasoning_effort_requested": self.reasoning_effort,
             "required_refs": sorted(tools.inputs),
             "archive_refs": sorted(tools.archives),
             "request_max_retries": self.max_retries,
-            "request_contract": hashlib.sha256(
-                json.dumps(
-                    {
-                        "base_url": self.base_url,
-                        "tool_specs": tool_specs,
-                        "read_scope": ledger_context.get("read_scope", ""),
-                    },
-                    sort_keys=True,
-                ).encode()
-            ).hexdigest(),
+            "request_contract": _contract(self.base_url, tool_specs, read_scope),
+            "compaction": "codex-cli/thread/compact/start",
         }
         _write_json_atomic(directory / "capabilities.json", capabilities)
         record_transport_attempt_started(
@@ -867,8 +974,10 @@ class ChatCompletionsLLM(CodexLLM):
         )
         try:
             messages = _resume_messages(
-                root, directory, ledger_context, capabilities, messages
+                root, directory, ledger_context, capabilities, messages, legacy=legacy
             )
+            tools.messages = messages
+            view = ChatView(directory, messages)
             while True:
                 from pace.runtime.sessions import model_failure
 
@@ -904,21 +1013,17 @@ class ChatCompletionsLLM(CodexLLM):
                 if not pending and not terminal:
                     if requests == 0 and not (directory / "chat.json").is_file():
                         _write_json_atomic(directory / "chat.json", messages)
-                    response = self._request(messages, tool_specs)
-                    requests += 1
-                    choice = response["choices"][0]
-                    message = choice["message"]
-                    if choice.get("finish_reason") == "length":
-                        raise RuntimeError("model output was truncated")
-                    # Retain provider reasoning fields when required by a compatible endpoint.
-                    messages.append(
-                        {
-                            k: v
-                            for k, v in message.items()
-                            if k
-                            in {"role", "content", "tool_calls", "reasoning_content"}
-                        }
+                    projection = view.project(
+                        messages, lambda data: codex_compact(self, root, data, deadline),
+                        lambda event, end, **details: _record_http(
+                            event, f"{invocation}:{end}", prefix_end=end, **details
+                        ),
                     )
+                    remaining_seconds(deadline)
+                    response = self._request(projection, tool_specs)
+                    requests += 1
+                    message = response["message"]
+                    messages.append(message)
                     _write_json_atomic(directory / "chat.json", messages)
                     pending = message.get("tool_calls") or []
                 calls = message.get("tool_calls") or []
@@ -944,15 +1049,15 @@ class ChatCompletionsLLM(CodexLLM):
                         invocation_id=invocation,
                         call_name=call_name,
                         exit_code=0,
-                        terminal_event_type="chat.completed",
-                        accepted_output_source="chat.submit_result"
+                        terminal_event_type="response.completed",
+                        accepted_output_source="response.submit_result"
                         if submission
-                        else "chat.message",
+                        else "response.message",
                         output_schema_valid=None,
                         attempt_count=1,
                         artifact_dir=directory,
                         authority_evidence={
-                            "source": "CHAT_COMPLETIONS",
+                            "source": "RESPONSES",
                             "model_requests": requests,
                         },
                     )
@@ -1005,11 +1110,11 @@ class ChatCompletionsLLM(CodexLLM):
             result = TransportFailure(
                 invocation_id=invocation,
                 call_name=call_name,
-                error_code=CALL_BUDGET_EXHAUSTED if budget_expired else "CHAT_API_ERROR",
+                error_code=CALL_BUDGET_EXHAUSTED if budget_expired else "RESPONSES_API_ERROR",
                 retry_class=RETRY_TRANSIENT if transient and not budget_expired else RETRY_NON_TRANSIENT,
                 retryable=False,
                 exit_code=None,
-                terminal_event_type="chat.failed",
+                terminal_event_type="response.failed",
                 attempt_count=1,
                 timed_out=budget_expired,
                 diagnostics=({"message": error},),

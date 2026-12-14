@@ -75,6 +75,7 @@ class DirectorLedEngine(AssignmentExecutor):
         target_contract_id: str = "",
         max_proof_states: int = 18,
         max_rounds: int | None = None,
+        max_parallel_agents: int = 2,
         verifier: Callable[..., Any] | None = None,
         on_round_committed: Callable[..., Any] | None = None,
         reporter: Callable[[str], Any] | None = None,
@@ -109,6 +110,9 @@ class DirectorLedEngine(AssignmentExecutor):
             reporter=reporter,
             commit_memory=commit_memory,
         )
+        if type(max_parallel_agents) is not int or max_parallel_agents < 1:
+            raise ValueError("max_parallel_agents must be a positive integer")
+        self.max_parallel_agents = max_parallel_agents
         self.director = director
         self.max_proof_states = max_proof_states
         self.on_round_committed = on_round_committed

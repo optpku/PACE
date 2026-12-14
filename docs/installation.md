@@ -8,7 +8,7 @@
 - Git to clone the release branch below, or a downloaded ZIP of that branch.
 - A macOS/Linux environment, or WSL on Windows. The core uses POSIX file locking (`fcntl`), and batch execution uses Bash and POSIX process-group management.
 - A recent Codex CLI supporting `codex exec --ignore-user-config`, a configured sign-in, and access to the selected model. PACE calls `codex exec`; the Python installation does not install Codex. Custom providers use the explicit [batch configuration](configuration.md#authentication-and-custom-providers).
-- With `--provider chat-completions`, a compatible API replaces Codex; see [configuration](configuration.md#chat-completions-api).
+- With `--provider responses`, PACE calls a streaming Responses endpoint directly. Codex CLI handles optional context compaction; see [configuration](configuration.md#responses-api).
 - Network access for model inference. Optional source retrieval can also use the network.
 
 PACE currently invokes Codex with `--dangerously-bypass-approvals-and-sandbox` for unattended file-based tasks. Run it in an environment whose filesystem and command access you intend to grant to the agent. Its working directory is the individual problem workspace.
@@ -155,7 +155,7 @@ Python executable and optional tool availability to roles; missing optional
 packages do not imply that a theorem is false. A proof-mode run does not require
 TeX unless a paper task is explicitly requested.
 
-The compatible Chat Completions transport uses native file tools and a
+The compatible Responses transport uses native file tools and a
 `submit_result` function for structured receipts. Its endpoint must support
 function calling. Only assigned artifact paths are writable; receipt-only calls
 expose no file-writing tool. The Host checks the submitted schema and references.

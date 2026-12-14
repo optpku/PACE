@@ -12,6 +12,11 @@ from pace.artifacts.workspace import is_call_path, is_rci_critic_material, path_
 from pace.runtime.schema import STRING, STRING_LIST, array_of, closed_object, validate_json_instance
 
 ROUTE_VERSION = "route_relations/v1"
+ROOT_ROUTE_GUIDANCE = (
+    "The root target is fixed. Never declare or edit id=\"target\" in obligations. "
+    "Reference it in parent_ids. To group alternative proofs of the whole target, "
+    "put premise_groups on a new ROUTE_SUFFICIENT node with parent_ids=[\"target\"]."
+)
 ROUTE_DISPOSITIONS = ("OPEN", "DEFERRED", "SUPERSEDED")
 ROUTE_CLAIM_FIELDS = ("id", "kind", "parent_ids", "premise_groups")
 ROUTE_SOURCE_FIELDS = ("branch_id", "statement_ref", "scope_ref")
@@ -227,7 +232,46 @@ def check_source_locator(path: Path, locator: str) -> None:
         )
 
 
-def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="", registered=None) -> list[dict]:
+def _initial_route_group(rows: list, route_ref: str, branch_id: str) -> dict | None:
+    """Recognize a grouping of top-level proposals, never a new root definition."""
+    if not all(isinstance(row, dict) and isinstance(row.get("id"), str) for row in rows):
+        return None
+    by_id = {row["id"]: row for row in rows}
+    proposal = by_id.get("target")
+    if not proposal or len(by_id) != len(rows):
+        return None
+    groups = proposal.get("premise_groups")
+    allowed = {
+        "id": "target", "premise_groups": groups,
+        "kind": "TARGET_REQUIRED", "parent_ids": [], "branch_id": branch_id,
+        "statement_ref": route_ref, "scope_ref": route_ref,
+    }
+    if any(key not in allowed or value != allowed[key] for key, value in proposal.items()):
+        return None  # Different source, disposition, host fields or scope.
+    if not isinstance(groups, list) or not groups:
+        return None
+    # Never capture an existing ID or make a dangling reference valid.
+    new_id = "route-to-target"
+    if new_id in by_id:
+        return None
+    direct = set()
+    for ident, node in by_id.items():
+        parents = node.get("parent_ids", [])
+        premises = node.get("premise_groups", [])
+        if not isinstance(parents, list) or not isinstance(premises, list):
+            return None
+        if new_id in parents or any(not isinstance(g, list) or new_id in g for g in premises):
+            return None
+        if "target" in parents:
+            direct.add(ident)
+    for group in groups:
+        if not group or any(not isinstance(i, str) or i not in direct for i in group):
+            return None
+    return {**proposal, "id": new_id, "kind": "ROUTE_SUFFICIENT", "parent_ids": ["target"]}
+
+
+def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="", registered=None,
+                            initial_target=False) -> list[dict]:
     """Normalize unambiguous Planner fields before requesting any model correction."""
     from pace.artifacts.workspace import _write_json_atomic
 
@@ -245,8 +289,18 @@ def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="",
             errors.append({"json_pointer": "/change_ref", "message": f"Use the assigned Planner manuscript {route_ref}."})
     changes = []
     rows = data.get("obligations")
+    if initial_target and route_ref and branch_id and not registered and isinstance(rows, list):
+        group = _initial_route_group(rows, route_ref, branch_id)
+        if group:
+            index = next(i for i, row in enumerate(rows) if row["id"] == "target")
+            rows[index] = group
+            changes.append({"json_pointer": f"/obligations/{index}", "before": "target",
+                            "after": group["id"], "kind": group["kind"], "parent_ids": ["target"]})
     for index, row in enumerate(rows if isinstance(rows, list) else ()):
         if not isinstance(row, dict):
+            continue
+        if row.get("id") == "target":
+            errors.append({"json_pointer": f"/obligations/{index}/id", "message": ROOT_ROUTE_GUIDANCE})
             continue
         if route_ref:
             if (registered and isinstance(row.get("id"), str) and row["id"] in registered
@@ -398,7 +452,7 @@ def _prepare_route(root: Path, ref: str, known: dict, data: dict, *, scoped_vers
     for index, row in enumerate(data["obligations"]):
         pointer = f"/obligations/{index}"
         if row["id"] == "target":
-            errors.append({"json_pointer": pointer + "/id", "message": "The root target is fixed. Reference it as a parent."})
+            errors.append({"json_pointer": pointer + "/id", "message": ROOT_ROUTE_GUIDANCE})
         disposition = row.get("disposition", "OPEN")
         for key in ("id", "branch_id"):
             if not row[key].strip():
@@ -570,6 +624,8 @@ def strengthening_base(root: Path, source: str) -> dict:
             nominated = nominated or reviewed
         if not nominated:
             raise ValueError("the base has no committed nomination or checked publication")
+        from pace.contracts.research.fact_status import require_active
+        require_active(root, [source])
         try:
             record = read_json(root, receipt)
             check_finding_record(root, source, target["contract_id"], record)
@@ -584,8 +640,63 @@ def strengthening_base(root: Path, source: str) -> dict:
     return {"source": original, "receipt": binding(root, receipt), "summary": summary}
 
 
+def finding_premises(record: dict) -> dict[str, str]:
+    """Project only premises expressly recorded by the Host during review."""
+    checked = record.get("checked_premises", {})
+    if not isinstance(checked, dict) or any(
+        not isinstance(pair, (list, tuple)) or len(pair) != 2 or not all(isinstance(v, str) for v in pair)
+        for pair in checked.values()
+    ):
+        raise ValueError("invalid checked premise binding")
+    return {source: pair[0] for source, pair in checked.items()}
+
+
+def check_premise_chain(root: Path, record: dict, *, scope_refs=None, active=(), done=None) -> None:
+    """Follow only Host-bound originals and receipts, never links in prose."""
+    done = set() if done is None else done
+    rows = {row["ref"]: row for row in record["dependency_bindings"]}
+    target = record["target_contract_id"]
+    for source, receipt in finding_premises(record).items():
+        if scope_refs is not None and source not in scope_refs:
+            continue
+        if source not in rows or receipt not in rows:
+            raise ValueError(f"unbound checked premise: {source}")
+        if source in active or source == record["draft_ref"]:
+            raise ValueError(f"cyclic checked premise: {source}")
+        check_binding(root, rows[source])
+        check_binding(root, rows[receipt])
+        if receipt != str(Path(source).with_suffix(".verification.json")):
+            # STRENGTHEN also accepts a whole-proof Kernel as the base.
+            from pace.contracts.proof.binding import resolve_verification_binding
+
+            owner = rows[source]["source_result_ref"]
+            verified = resolve_verification_binding(
+                root, verification_binding_ref=str(Path(owner).parent / "verification/verification_binding.json"),
+                proof_ref=source, target_contract_id=target,
+            )
+            if (verified["status"] != "PASS" or verified["binding"]["kernel_ref"] != receipt
+                    or verified["kernel"]["summary"] != record["checked_premises"][source][1]):
+                raise ValueError(f"changed whole-proof premise: {source}")
+            continue
+        parent = read_json(root, receipt)
+        verdict = parent.get("verdict", {})
+        reusable = (parent.get("source_binding") and parent.get("target_contract_id") == target
+                    and verdict.get("stage_status") == "PASS" and verdict.get("reuse_authorized") is True)
+        if not reusable or record["checked_premises"][source][1] != (
+            verdict.get("summary") or "Consult the receipt for the exact checked conditions."
+        ):
+            raise ValueError(f"unusable or changed checked premise: {source}")
+        key = (source, rows[receipt]["sha256"])
+        if key not in done:
+            try:
+                check_finding_record(root, source, target, parent, _active=(*active, record["draft_ref"]), _done=done)
+            except (ValueError, KeyError, OSError) as exc:
+                raise ValueError(f"stale checked premise {source}: {exc}") from exc
+            done.add(key)
+
+
 def check_finding_record(
-    root: Path, draft_ref: str, target_id: str, record: dict
+    root: Path, draft_ref: str, target_id: str, record: dict, *, _active=(), _done=None
 ) -> None:
     if record["draft_ref"] != draft_ref or record["target_contract_id"] != target_id:
         raise ValueError("finding verification belongs to another manuscript or target")
@@ -596,6 +707,7 @@ def check_finding_record(
     for row in record["dependency_bindings"]:
         check_binding(root, row)
 
+    check_premise_chain(root, record, active=_active, done=_done)
     joint = record.get("joint_receipt_ref")
     if not joint:
         return
@@ -620,6 +732,9 @@ def check_finding_record(
 
 def checked_finding_statement(root: Path, source: str, receipt: str, *, target_id: str | None) -> str:
     """Resolve standalone mathematical authority independently of catalogue identity."""
+    from pace.contracts.research.fact_status import restrictions
+    if source in restrictions(root):
+        return ""
     record = read_json(root, receipt)
     verdict = record.get("verdict", {})
     if (not record.get("source_binding") or verdict.get("stage_status") != "PASS"
@@ -671,9 +786,40 @@ def load_application_review(root: Path, app: dict) -> dict | None:
         )
     ):
         raise ValueError("application review has different dependencies")
+    _check_scope_evidence(root, record, request, item, app)
+    return record
+
+
+def check_pinned_application(root, source, receipt, target_id, record, application):
+    """Use the exact original commissioning request even after a later turn replans."""
+    check_binding(root, record["request_binding"])
+    request = read_json(root, record["request_ref"])
+    item = next((row for row in request["applications"]
+                 if row["application_key"] == application["application_key"]), None)
+    if (not item or record["target_contract_id"] != target_id
+            or record["request_binding"]["ref"] != record["request_ref"]
+            or request["verification_ref"] != receipt
+            or request["argument_ref"] != source or record["source_binding"]["ref"] != source
+            or (record.get("review_binding") or {}).get("ref") != request["review_ref"]
+            or any(item[key] != application[key] for key in ("obligation_id", "obligation_version", "premise_refs"))):
+        raise ValueError(f"reviewed application no longer matches: {source}")
+    order = commissioned_scope_ref(item)
+    app = {**application, "argument_ref": source, "work_order_ref": order}
+    if not application_is_approved(app, record):
+        raise ValueError(f"application is not approved: {source}")
+    decision = next(row for row in record["verdict"]["application_checks"]
+                    if row["application_key"] == application["application_key"])
+    if (decision.get("reason", "") != application.get("reason", "")
+            or application.get("commissioned_use") != (read_json(root, order)["prompt_brief"] if order else None)):
+        raise ValueError(f"application scope changed: {source}")
+    check_binding(root, record["source_binding"])
+    _check_scope_evidence(root, record, request, item, app)
+
+
+def _check_scope_evidence(root, record, request, item, app):
     if record.get("review_binding"):
         check_binding(root, record["review_binding"])
-    for row in (*request["manuscript_bindings"], *item.get("premise_evidence", ())):
+    for row in (*request["manuscript_bindings"], *item["bindings"], *item.get("premise_evidence", ())):
         check_binding(root, row)
     if commissioned_scope_ref(item) != app.get("work_order_ref"):
         raise ValueError("application review has a different commissioned scope")
@@ -686,12 +832,20 @@ def load_application_review(root: Path, app: dict) -> dict | None:
     for row in record["dependency_bindings"]:
         if row.get("kind") == "SHARED_MANUSCRIPT_PREMISE":
             check_binding(root, row)
+    # Other application scopes in the same joint review remain independent.
+    scope = {row["ref"] for row in (
+        *request["manuscript_bindings"], *item["bindings"], *item.get("premise_evidence", ()),
+    )}
+    scope.update(row["ref"] for row in record["dependency_bindings"]
+                 if row.get("kind") == "SHARED_MANUSCRIPT_PREMISE")
+    from pace.contracts.research.fact_status import require_active
+    require_active(root, [app["argument_ref"], *scope])
+    check_premise_chain(root, record, scope_refs=scope)
     if prior := request.get("prior_review"):
         check_binding(root, prior)
         check_finding_record(
             root, app["argument_ref"], record["target_contract_id"], read_json(root, prior["ref"])
         )
-    return record
 
 
 def application_review_incomplete(app: dict, record: dict) -> bool:

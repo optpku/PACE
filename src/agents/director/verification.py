@@ -458,7 +458,9 @@ def _review_dependencies(root, proof_ref, target_id):
     required = set(context["required_refs"])
     versions = {row["source_ref"]: row["sha256"] for row in context["bindings"] if row["ref"] in required}
     files = {}
+    from pace.artifacts.results import check_dependency_entry
     for entry in manifest["entries"]:
+        check_dependency_entry(root, entry, target_id)
         for kind in ("source", "verification"):
             path = entry[f"{kind}_ref"]
             if versions.get(path) != entry[f"{kind}_sha256"]:

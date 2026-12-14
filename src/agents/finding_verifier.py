@@ -67,6 +67,12 @@ def verify_finding(
         target_contract_id=target_contract_id,
         input_files="\n".join(f"- `{ref}`" for ref in input_refs),
     )
+    if checked_premises and not request:
+        prompt += (
+            "\nBound upstream reviews. Read each original and receipt and check its hypotheses "
+            "against this use. The supplied summaries are navigation only.\n"
+            + json.dumps(checked_premises, ensure_ascii=False)
+        )
     if request:
         prompt += render_prompt_template(
             "finding_verifier/application_request.md",
@@ -551,6 +557,10 @@ def _finding_receipt_schema(request=None):
                 "type": "string",
                 "enum": ["PASS", "MATH_FAIL", "VERIFIER_ERROR"],
             },
+            "summary": {
+                "type": "string",
+                "description": "State the exact checked claim, hypotheses and scope for standalone reuse.",
+            },
             "reuse_authorized": {
                 "type": "boolean",
                 "description": (
@@ -574,6 +584,13 @@ def _finding_receipt_schema(request=None):
 def validate_finding_application(payload, request, workdir):
     """Apply identical authorization checks to new and recovered receipts."""
     errors = _validate_finding_receipt(payload)
+    if (payload.get("stage_status") == "PASS" and payload.get("reuse_authorized") is True
+            and not str(payload.get("summary") or "").strip()):
+        errors.append({
+            "stage": "finding_receipt", "reason_code": "missing_reusable_statement",
+            "json_pointer": "/summary",
+            "message": "State the checked claim, hypotheses and scope of the authorized result.",
+        })
     if not request:
         return errors
     checks = payload.get("application_checks", [])

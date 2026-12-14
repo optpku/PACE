@@ -6,9 +6,7 @@ Reporter applications must reference the candidate itself; the whole-target
 Kernel decides its acceptance and publication. A separate draft is appropriate
 only for a genuinely distinct result outside that candidate.
 
-When your assigned work actually establishes a useful mathematical result,
-keep its complete Chinese Markdown manuscript at the assigned deliverable path.
-Reporter can nominate that same original for independent review and publication;
+Reporter can nominate the assigned manuscript for independent review and publication;
 do not copy it into the finding draft directory. Use that directory for a
 genuinely distinct standalone result, with a descriptive `.md` filename. Draft only
 results supported by mathematics already completed in this task. No draft is

@@ -88,7 +88,7 @@ finding 编号表示一项持续完善的数学结果。核验完整稿件后，
 
 ### 1. 安装 PACE
 
-需要 **Python 3.11+**，以及能访问所选模型的 **Codex CLI** 或 [Chat Completions API](docs/configuration.md#chat-completions-api)。安装时会自动安装用于读取 PDF 文献的 `pypdf`。使用 Codex 时需单独安装 Codex CLI。构建论文 PDF 还需要 `latexmk` 和支持 XeLaTeX 的 TeX 发行版。详见 [PDF 工具安装](docs/installation.md#paper-pdf-tools)。
+需要 **Python 3.11+**，以及能访问所选模型的 **Codex CLI** 或 [Responses API](docs/configuration.md#responses-api)。安装时会自动安装用于读取 PDF 文献的 `pypdf`。使用 Codex 时需单独安装 Codex CLI。构建论文 PDF 还需要 `latexmk` 和支持 XeLaTeX 的 TeX 发行版。详见 [PDF 工具安装](docs/installation.md#paper-pdf-tools)。
 
 以下命令使用 Bash。当前在 macOS/Linux 上运行，Windows 用户请使用 WSL，详见[环境要求](docs/installation.md#requirements)。
 
@@ -189,7 +189,7 @@ PACE 保存数学原稿、断点与运行记录，外部 Web 应用负责研究�
 | `memory/research_index.json` | 义务、应用、尝试与调用成本的可重建索引。 |
 | `work/turn001/roundN/assignment/context.json` | 此任务固定的必读材料与按需档案。 |
 | `work/turn001/roundN/progress.md`、`research_delta.json` | 本次原稿对应的短进展和结构化变化。 |
-| `results/research_report.md` | 用户显式请求的中文报告。 |
+| `results/research_report.md` | 用户显式请求的研究报告。 |
 | `results/paper/main.tex`、`main.pdf` | 用户显式请求的论文源稿与 PDF。 |
 
 `resume` 接续未完成环节；`continue` 才开启下一 turn。研究结束不会自动写长报告，也不会自动开启下一 turn。

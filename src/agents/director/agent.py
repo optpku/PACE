@@ -47,6 +47,24 @@ from pace.runtime.semantic import (
 
 GLOBAL_DIRECTOR_ROLE = "global_research_director"
 GLOBAL_DIRECTOR_PROMPT_REF = "director/role.md"
+PARALLEL_SCHEDULING_GUIDANCE = """Review the unfinished clauses of the current request and the latest verified
+objections before choosing the next local step. Decide autonomously which
+questions can usefully proceed in parallel from committed inputs and choose
+the batch size within the Host concurrency limit and remaining budget. Use
+parallel_tasks for independent work with distinct objectives and inputs.
+Different cases or estimates under the same target ID can be separate tasks.
+Schedule a dependent application after its prerequisites have been established.
+Every result retains its hypotheses and receives independent verification."""
+
+LEGACY_PARALLEL_GUIDANCE = """At most one independent companion task may be added. Both tasks must use only
+committed inputs and must not depend on each other's pending output. Explain
+their independence in `rationale`; otherwise leave `parallel_tasks` empty."""
+PARALLEL_DISPATCH_GUIDANCE = """Prioritize parallel research on ready independent gaps within the Host's
+configured max_parallel_agents limit and remaining budget. Each task must use
+committed inputs and advance a distinct question without depending on another
+task's pending output. Explain the independent value in rationale. Choose the task count
+according to the independent work available and its expected value, and schedule
+dependent steps after their prerequisites are committed."""
 
 
 def build_global_director_prompt(
@@ -96,6 +114,7 @@ def run_global_director(
     survey_retrieval_enabled: bool = False,
     proof_states_remaining: int | None = None,
     research_rounds_remaining: int | None = None,
+    max_parallel_agents: int = 2,
     call_name: str = "global_research_director",
     semantic_call_fn: Callable[..., SemanticCallResult] = semantic_call,
     host_metadata: Mapping[str, Any] | None = None,
@@ -136,6 +155,12 @@ def run_global_director(
         )
 
     if memory_enabled:
+        from pace.runtime.chat_memory import dispatch_notes
+        notes = dispatch_notes(Path(workdir), decision_inputs)
+        if any(notes.values()):
+            final_prompt += ("\nPrior evidence for navigation. Reopen failed routes only when the "
+                             "premise or method changed. Compare definition scopes and quantifiers. "
+                             "Never rely on held results.\n" + json.dumps(notes, ensure_ascii=False) + "\n")
         final_prompt += render_prompt_template(
             "director/memory_task.md", workdir=workdir, brief=decision_inputs["brief"]
         )
@@ -147,6 +172,15 @@ def run_global_director(
         if survey_retrieval_enabled
         else "\nHost retrieval policy for Survey: disabled. Assign local source review.\n"
     )
+    final_prompt += (
+        f"\nHost concurrency limit: {max_parallel_agents} specialist tasks in this run, "
+        f"including the primary task and at most {max_parallel_agents - 1} companions. "
+        "Prioritize parallel research on ready independent gaps using committed inputs. "
+        "Give each task a distinct question and explain its independent value. "
+        "Choose the task count according to the expected progress and available independent work. "
+        "Schedule dependent steps after their prerequisites are committed.\n"
+    )
+    final_prompt = final_prompt.replace(LEGACY_PARALLEL_GUIDANCE, PARALLEL_DISPATCH_GUIDANCE)
     survey_remaining = decision_inputs["survey_remaining"]
     if decision_inputs["latest_survey"]:
         final_prompt += render_prompt_template(
@@ -171,6 +205,13 @@ def run_global_director(
         "director/budget.md", workdir=workdir, proof_states=proof_states, rounds=rounds
     )
 
+    final_prompt = final_prompt.replace(
+        "While an actionable gap and budget remain, DISPATCH one bounded task.",
+        "While actionable gaps and budget remain, dispatch the ready independent tasks within the Host limit.",
+    )
+    if max_parallel_agents > 1:
+        final_prompt += PARALLEL_SCHEDULING_GUIDANCE
+
     from pace.runtime.prompts import scope_aware_dispatch, standard_research
 
     standard = standard_research(workdir)
@@ -190,6 +231,7 @@ def run_global_director(
             "a local review when a route decision, separate publication or independent use needs it.\n"
         )
     schema = director_decision_schema(
+        max_parallel_agents=max_parallel_agents,
         survey_calls_remaining=survey_remaining, memory_enabled=memory_enabled, standard=standard, scope_aware=scoped,
     )
     previous = decision_inputs.get("previous_whole_review", {})
@@ -251,7 +293,9 @@ def run_global_director(
     def validate(payload: dict[str, Any]) -> list[dict[str, Any]]:
         issues = []
         try:
-            decision = parse_director_decision(payload, errors=issues)
+            decision = parse_director_decision(
+                payload, errors=issues, max_parallel_agents=max_parallel_agents
+            )
         except DirectorProtocolError as exc:
             issues.append(exc)
         else:
@@ -741,17 +785,16 @@ def _repeated_rci_assignment(root: Path, task, decision_inputs: Mapping) -> str:
 
 
 def _normalize_parallel_purpose(payload: dict[str, Any]) -> dict[str, Any]:
-    """A companion with no stated purpose is ordinary work unless it is Planner."""
+    """Each companion defaults to ordinary work unless it is Planner."""
     if not payload.get("parallel_tasks"):
         return payload
-    (companion,) = payload["parallel_tasks"]  # The receipt schema allows one companion.
-    if (
-        companion["agent_id"] == "planner"
-        or companion.get("next_step_kind", "").strip()
-    ):
-        return payload
-    # The task, its references and scope still go through the usual validation.
-    return {**payload, "parallel_tasks": [{**companion, "next_step_kind": "CONTINUE"}]}
+    companions = []
+    for companion in payload["parallel_tasks"]:
+        if companion["agent_id"] == "planner" or companion.get("next_step_kind", "").strip():
+            companions.append(companion)
+        else:
+            companions.append({**companion, "next_step_kind": "CONTINUE"})
+    return {**payload, "parallel_tasks": companions}
 
 
 __all__ = [
@@ -774,4 +817,10 @@ def build_instructions(*, workdir: Path, resources: Path) -> str:
     )
     from pace.runtime.prompts import standard_workflow
 
+    body = body.replace(LEGACY_PARALLEL_GUIDANCE, PARALLEL_DISPATCH_GUIDANCE)
+    body = body.replace(
+        "While an actionable gap and budget remain, DISPATCH one bounded task.",
+        "While actionable gaps and budget remain, dispatch the ready independent tasks within the Host limit.",
+    )
+    body += PARALLEL_SCHEDULING_GUIDANCE
     return append_skill_catalog(body, workdir=workdir, on_demand=standard_workflow(workdir))

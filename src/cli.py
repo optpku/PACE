@@ -199,7 +199,18 @@ def _main(argv: list[str] | None = None) -> int:
     )
     doctor.add_argument("--json", action="store_true")
 
+    facts = sub.add_parser("facts", help="inspect or suspend reuse of a published fact")
+    facts.add_argument("action", choices=("list", "challenge", "clear", "revoke"))
+    facts.add_argument("--run-dir", type=Path, required=True)
+    facts.add_argument("--fact", default="", help="current ID or exact original manuscript path")
+    facts.add_argument("--reason", default="")
+
     args = parser.parse_args(argv)
+    if args.command == "facts":
+        from pace.contracts.research.fact_status import fact_action
+        ws = RunWorkspace.open_existing(args.run_dir.expanduser().resolve())
+        print(json.dumps(fact_action(ws, args.action, args.fact, args.reason), ensure_ascii=False))
+        return 0
     if args.command == "doctor":
         from pace.reporting.diagnostics import check_environment
 
@@ -313,6 +324,11 @@ def _main(argv: list[str] | None = None) -> int:
                 args.web_search_mode = args.web_search_mode or saved.get(
                     "web_search_mode", "on"
                 )
+                if args.max_parallel_agents is None:
+                    args.max_parallel_agents = saved.get("max_parallel_agents", 2)
+                resource_manifest = ws.path(ws.work_ref("resources/manifest.json"))
+                if not writing and resource_manifest.is_file():
+                    args.resource_variant = json.loads(resource_manifest.read_text())["resource_variant"]
                 pipeline = ProofPipeline(make_config(args, output_root=run_dir.parent))
 
                 def callback(request):
@@ -435,6 +451,10 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
 
 def add_execution_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
+        "--max-parallel-agents", type=int, default=None,
+        help="maximum concurrent specialist tasks per run (default 2); resume inherits the saved value",
+    )
+    parser.add_argument(
         "--json", action="store_true", help="emit started and completed JSONL records"
     )
     parser.add_argument(
@@ -444,7 +464,7 @@ def add_execution_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--provider",
-        choices=["codex", "newapi", "llmmelon", "chat-completions"],
+        choices=["codex", "newapi", "llmmelon", "responses", "codex-responses"],
         default="codex",
     )
     parser.add_argument("--model", default="gpt-5.6-sol")
@@ -486,6 +506,10 @@ def make_config(
         max_seconds=getattr(args, "max_seconds", None),
         rci_exploration_seconds=getattr(args, "rci_exploration_seconds", None),
         max_rounds=getattr(args, "max_rounds", None),
+        max_parallel_agents=(
+            2 if getattr(args, "max_parallel_agents", None) is None
+            else args.max_parallel_agents
+        ),
         profile=bool(args.profile),
         provider=args.provider,
         model=args.model,

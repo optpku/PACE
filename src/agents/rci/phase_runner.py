@@ -442,7 +442,12 @@ class RciPhaseRunner:
                 receipt.pop("base_mechanism_ref")
             return receipt
 
-        normalizer = normalize_receipt if compact and phase in AUTHORS else None
+        # A supplied premise is not a revision parent when no MECHANISM was
+        # assigned. Apply that existing distinction to weak recovery receipts
+        # as well, retaining their action, dependencies and mathematical files.
+        normalizer = normalize_receipt if phase in AUTHORS and (
+            compact or (phase == "MECHANISM_EXPLORER" and not normalized.get("MECHANISM"))
+        ) else None
 
         def change_source(payload):
             if not compact or phase not in AUTHORS:

@@ -41,7 +41,7 @@ mode or treating the PARTIAL label as an unproved conditional conclusion.
 Without explicit permission, an omitted required conclusion or unproved
 condition remains a blocker. Never approve an open assertion as a theorem.
 
-The Host generates the final Chinese research report, English manuscript,
+The Host generates the final research report, manuscript,
 bibliography and compiled PDF after this mathematical verdict is committed.
 Only these Host-owned outputs are deferred editorial delivery: account for the
 original requirements and pending delivery in target_clause_checks and summary,

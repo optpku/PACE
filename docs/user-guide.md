@@ -117,7 +117,7 @@ Each command accepts execution settings such as `--model`, `--reasoning-effort` 
 
 Each step uses one author task with its Composer provenance, saved output and delivery/format checks. Writing preserves mathematical targets, evidence and verifier decisions. It cannot fill a missing mathematical proof or turn an unfinished target into PASS. A new request starts a new writing attempt; `pace resume --run-dir PATH` continues the selected unfinished attempt.
 
-Reports are written to `results/research_report.md`. Paper sources and their local dependencies are written under `results/paper/`, with a successful build at `results/paper/main.pdf`. Paper prose defaults to English unless the user explicitly requests another language. The saved NeurIPS preprint template is used without a checklist or submission questionnaire.
+Reports are written to `results/research_report.md`. Paper sources and their local dependencies are written under `results/paper/`, with a successful build at `results/paper/main.pdf`. The saved NeurIPS preprint template is used without a checklist or submission questionnaire.
 
 PACE runs `latexmk -xelatex` from the saved source directory. `latexmk` manages compilation and bibliography passes and writes its outputs to a temporary directory. PACE publishes the PDF after a successful build and records source delivery and PDF build status separately. When a replacement fails to compile, the last successful PDF stays in `results/paper/`. The command returns the new attempt’s source path and build status. Resume can retry compilation from that source without calling the author again. The committed mathematical verdict comes from independent verification. The external Web application organizes reader copies and download archives.
 

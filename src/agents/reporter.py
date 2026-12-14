@@ -43,6 +43,17 @@ def _application_scope(request):
 def reporter_schema(request=None):
     text = {"type": "string"}
     refs = {"type": "array", "items": text}
+    obligation_ids = refs
+    if request is not None and "obligation_ids" in request:
+        assigned = request["obligation_ids"]
+        obligation_ids = {**refs, "maxItems": len(assigned)}
+        if assigned:
+            # Gateways may only accept scalar enum values in tool schemas.
+            # The host validates the exact ordered list after submission.
+            obligation_ids.update(
+                items={**text, "enum": list(dict.fromkeys(assigned))},
+                minItems=len(assigned),
+            )
 
     def reference(allowed, *, optional=False):
         field: dict[str, Any] = {
@@ -85,11 +96,7 @@ def reporter_schema(request=None):
     delta = closed_object(
         {
             "schema_version": {"type": "string", "enum": ["research_delta/v1"]},
-            "obligation_ids": (
-                {**refs, "enum": [request["obligation_ids"]]}
-                if request is not None and "obligation_ids" in request
-                else refs
-            ),
+            "obligation_ids": obligation_ids,
             "branch_id": (
                 {**text, "enum": [request["branch_id"]]}
                 if request is not None and "branch_id" in request
@@ -311,6 +318,14 @@ def _preserves_reported_content(
         all((set(new[field]) if field == "premise_refs" else new[field]) == value for field, value in anchor.items())
         for anchor, new in zip(fixed, repaired_applications)
     )
+
+
+def _restore_reported_summary(original, payload):
+    """Keep a valid original summary while correcting the receipt's structure."""
+    summary = as_dict(original).get("summary")
+    if isinstance(summary, str) and summary.strip() and isinstance(payload, dict):
+        return {**payload, "summary": summary}
+    return payload
 
 
 def _receipt_diagnostics(payload, schema, obligation_ids):
@@ -625,6 +640,9 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
     compact = standard_research(root)
     version = "research_reporter_request/v3" if compact else "research_reporter_request/v1"
     route = read_json(root, context["route_context"]["ref"])
+    # Older frozen work orders did not commission scoped standard reviews.
+    # Preserve their inputs; no absent review field can authorize a new use.
+    route = {**route, "review_obligation_ids": route.get("review_obligation_ids", [])}
     if not (root / request_ref).is_file():
         if compact:
             submitted = _submitted_originals(result, folder)
@@ -919,6 +937,7 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
         authority="SEARCH_CONTEXT_ONLY",
         fatal_scope="CALL",
         validator=validate,
+        normalizer=lambda payload: _restore_reported_summary(original_payload, payload),
         on_accept=accept,
         retain_schema_rejected_payload=True,
     )
@@ -939,6 +958,7 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
     saved = _saved_response(root, folder)
     if saved:
         raw_ref, payload, original_payload = saved
+        payload = _restore_reported_summary(original_payload, payload)
         diagnostics = validate(payload)
         if not diagnostics:
             accept(payload)

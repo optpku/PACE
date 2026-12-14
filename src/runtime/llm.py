@@ -254,6 +254,7 @@ class CodexLLM:
     web_search: bool = False
     timeout_seconds: int | None = None
     max_retries: int = MAX_TRANSPORT_RETRIES
+    responses_base_url: str = field(default="", kw_only=True)
 
     def complete_unstructured_result(
         self,
@@ -509,7 +510,7 @@ class CodexLLM:
             if thread_id:
                 cmd.extend(["resume", thread_id])
             cmd.extend(isolated_codex_args(resolved, agent_home=agent_home))
-            cmd.extend(retry_codex_args())
+            cmd.extend(retry_codex_args(base_url=self.responses_base_url))
             # Codex enables search by default, including in full-access mode.
             # Pin both states instead of relying on the absence of --search.
             cmd.extend(
@@ -605,7 +606,9 @@ class CodexLLM:
                                 (config_home / "AGENTS.md").write_text(view.rebase(role_doc), encoding="utf-8")
                             with isolated_codex_environment(
                                 environment, config_home,
-                                reuse_auth=not (view and environment.get("NL_PROOF_CODEX_AUTH_MODE") == "api_key"),
+                                reuse_auth=not self.responses_base_url and not (
+                                    view and environment.get("NL_PROOF_CODEX_AUTH_MODE") == "api_key"
+                                ),
                             ) as isolated_env:
                                 remaining = None if deadline is None else deadline - time.monotonic()
                                 budget_limited = remaining is not None and (timeout is None or remaining <= timeout)
@@ -1154,20 +1157,32 @@ def build_llm(
     web_search: bool = False,
     timeout_seconds: int | None = None,
 ) -> LLM:
-    if provider == "chat-completions":
-        from .chat_api import ChatCompletionsLLM
+    if provider in {"responses", "codex-responses"}:
+        from .chat_api import ResponsesLLM
 
         base_url = os.environ.get("PACE_API_BASE_URL", "").strip()
         if not base_url or not os.environ.get("PACE_API_KEY"):
             raise ValueError(
-                "chat-completions requires PACE_API_BASE_URL and PACE_API_KEY"
+                f"{provider} requires PACE_API_BASE_URL and PACE_API_KEY"
+            )
+        from urllib.parse import urlsplit
+        endpoint = urlsplit(base_url)
+        if (endpoint.scheme not in {"https", "http"} or not endpoint.hostname or endpoint.username
+                or endpoint.password or endpoint.query or endpoint.fragment
+                or endpoint.path.rstrip("/").endswith(("/responses", "/chat/completions"))):
+            raise ValueError("PACE_API_BASE_URL must be an API base URL without credentials or endpoint suffix")
+        if provider == "codex-responses":
+            return CodexLLM(
+                model=model, reasoning_effort=reasoning_effort, timeout_seconds=timeout_seconds,
+                web_search=web_search, cli_path=os.getenv("CODEX_CLI_PATH", "codex"),
+                responses_base_url=base_url.rstrip("/"),
             )
         max_retries = int(
-            os.environ.get("PACE_CHAT_MAX_RETRIES", ChatCompletionsLLM.max_retries)
+            os.environ.get("PACE_RESPONSES_MAX_RETRIES", ResponsesLLM.max_retries)
         )
         if not 0 <= max_retries <= 20:
-            raise ValueError("PACE_CHAT_MAX_RETRIES must be between 0 and 20")
-        return ChatCompletionsLLM(
+            raise ValueError("PACE_RESPONSES_MAX_RETRIES must be between 0 and 20")
+        return ResponsesLLM(
             model=model,
             reasoning_effort=reasoning_effort,
             web_search=web_search,

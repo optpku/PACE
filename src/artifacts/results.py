@@ -365,6 +365,23 @@ def _selected_application_uses(root: Path, selected: set[str], target_id: str) -
     return uses
 
 
+def check_dependency_entry(root: Path, entry: dict, target_id: str) -> None:
+    """A pinned source and receipt do not freeze all of their upstream evidence."""
+    from pace.contracts.research.memory import check_binding, check_finding_record, read_json
+
+    for key in ("source", "verification"):
+        check_binding(root, {"ref": entry[key + "_ref"], "sha256": entry[key + "_sha256"]})
+    source, receipt = entry["source_ref"], entry["verification_ref"]
+    from pace.contracts.research.fact_status import require_active
+    require_active(root, [source])
+    record = read_json(root, receipt)
+    if entry.get("application"):
+        from pace.contracts.research.memory import check_pinned_application
+        check_pinned_application(root, source, receipt, target_id, record, entry["application"])
+    elif record.get("source_binding"):
+        check_finding_record(root, source, target_id, record)
+
+
 def write_dependency_manifest(
     *,
     workdir: Path,
@@ -383,6 +400,8 @@ def write_dependency_manifest(
         saved = _read_state(workdir / ref, {})
         if saved["target_contract_id"] != target_contract_id:
             raise ValueError("dependency manifest belongs to another target")
+        for entry in saved["entries"]:
+            check_dependency_entry(workdir, entry, target_contract_id)
         return ref, saved["entries"]
     if pin_versions:
         # Another round can publish an update between dispatch and assembly.
@@ -404,8 +423,12 @@ def write_dependency_manifest(
     else:
         rows = [row for row in finding_entries(workdir)
                 if {row["source_ref"], row["verification_ref"], row["ref"]} & selected] if selected else []
+    from pace.contracts.research.fact_status import restrictions
+    held = restrictions(workdir)
     entries = []
     for row in rows:
+        if row["source_ref"] in held:
+            continue
         source = workdir / row["source_ref"]
         body = source.read_bytes()
         entries.append(
@@ -421,6 +444,8 @@ def write_dependency_manifest(
                 ).hexdigest(),
             }
         )
+    for entry in entries:
+        check_dependency_entry(workdir, entry, target_contract_id)
     _write_json_atomic(
         workdir / ref, {"target_contract_id": target_contract_id, "entries": entries}
     )
