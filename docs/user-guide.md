@@ -4,7 +4,9 @@
 
 ## Before you start
 
-Complete [installation and environment checks](installation.md): obtain the `main` source branch, install PACE, configure Codex, and run `pace doctor`. The proof-mode example below needs no PDF tools. For explicit paper writing, prepare the PDF tools and also run `pace doctor --pdf`. The commands below assume the repository root and an active PACE environment.
+[Install PACE](installation.md) and choose [Codex CLI or a streaming Responses endpoint](configuration.md#responses-api). Run the examples from the repository root with the Python environment active. Replace `YOUR_MODEL` with an available model and choose a supported effort. The model examples use the default Codex login. For a custom endpoint, configure the environment and add `--provider responses` or `--provider codex-responses` to each **new** request.
+
+[Choose a mode](#choose-a-mode) · [Check the result](#read-results) · [Resume](#resume-an-interrupted-turn) · [Continue](#continue-with-a-new-question) · [Write a report or paper](#write-a-report-or-paper)
 
 ## Write a problem
 
@@ -12,38 +14,37 @@ Use a UTF-8 Markdown or text file. State the mathematical objects, assumptions, 
 
 A self-contained starting point is [the parity example](../examples/quickstart/EVEN_SQUARE.md). The persistent problem directory is the place for follow-up materials and prior evidence. A reference to a local file should identify where the file can actually be read; `input_refs` in the implementation are reading suggestions, not permission boundaries.
 
+## Choose a mode
+
+| Goal | Use | How the budget works |
+|---|---|---|
+| Prove a fixed statement directly | `--mode proof` | One initial Survey. The first cycle writes a proof, later cycles revise it using review feedback. The default limit is five cycles. A `PASS` stops the loop. |
+| Explore a conjecture, test a bound or search for a counterexample | `--mode research` | The Director can ask for a plan, dispatch a derivation or investigate a new mechanism. Each Research or Refined Conjecture Investigation (RCI) assignment reserves one proof state. |
+
+`run` and `continue` choose a mode from the current question when you omit `--mode`. If a direct proof route is unclear, PACE chooses `research`. To keep the same mode for a **new** turn, pass it explicitly. `resume` always keeps the original mode.
+
+`--max-proof-states` sets the cycle limit in proof mode and caps the assessed allocation in research mode. A state can involve multiple model calls. See [budget settings](configuration.md#command-line-settings) for call and time limits. Choose `--resource-variant standard` or `--resource-variant weak` separately to override the [prompt selection](configuration.md#packaged-resource-defaults).
+
 ## Start a new problem
 
-From the repository root, with your environment active:
+Try the supplied proof problem without external retrieval. This still calls the model.
 
 ```bash
-pace run \
-  --problem examples/quickstart/EVEN_SQUARE.md \
-  --problem-id even-square --output outputs \
-  --model gpt-6.1-sol --reasoning-effort high \
-  --mode proof \
-  --web-search-mode on
+pace run --problem examples/quickstart/EVEN_SQUARE.md \
+  --problem-id even-square --output outputs --mode proof \
+  --model YOUR_MODEL --reasoning-effort high --web-search-mode off
 ```
 
-Replace the model and effort with values supported by your provider. This creates `outputs/even-square/` and starts `turn001`. `proof` handles a fixed statement with one initial Survey followed by direct proving. It runs at most five successive proof loops by default: the first writes a complete proof and later loops revise it using independent review feedback. Verification success ends the turn early; there is no candidate pool. Repairs and resume reuse the Survey. `research` uses dynamic Director scheduling with Planner, Research and RCI as needed. Omit `--mode` to let the first target-location call select: only tasks suited to direct proving choose proof; mechanism exploration or uncertainty chooses research. Explicit mode choices override selection. Both modes use independent Auditor/Kernel checks; see [mode and budget settings](configuration.md#command-line-settings).
-
-For your own open conjecture, save the problem as `conjecture.md` and start a research-mode run:
+This creates `outputs/even-square/` and starts `turn001`. For an open question, write `conjecture.md` and use a distinct problem ID.
 
 ```bash
-pace run \
-  --problem conjecture.md \
-  --problem-id my-conjecture \
-  --output outputs \
-  --mode research \
-  --model gpt-6.1-sol --reasoning-effort high \
-  --web-search-mode on
+pace run --problem conjecture.md --problem-id my-conjecture \
+  --output outputs --mode research --model YOUR_MODEL --reasoning-effort high
 ```
 
-This creates `outputs/my-conjecture/`. In the continuation and recovery commands below, replace `outputs/even-square` with `outputs/my-conjecture` when working on this study.
+This creates `outputs/my-conjecture/`. Substitute that path for `outputs/even-square` below when working on this study. Survey can retrieve sources by default. `--web-search-mode off` disables retrieval. This also disables the optional [theorem search service](configuration.md#retrieval-and-notation).
 
-Only Survey may retrieve external sources; `--web-search-mode on` enables Survey retrieval and `off` disables it. Other roles have no retrieval override. Statement-only probes retain their restricted local inputs.
-
-The terminal prints factual task milestones, errors and artifact paths. The external Web application generates user updates, reader briefs and activity cards from those records. `--json` emits machine-readable started/completed JSONL records. `--profile` includes timing events. The model may produce partial findings even if the full target remains unresolved.
+The terminal prints milestones, errors and artifact paths. Add `--json` for machine-readable events or `--profile` for timing information.
 
 ## Read results
 
@@ -52,74 +53,95 @@ pace problems --output outputs
 pace problems --output outputs --json
 ```
 
-Read `work/turnNNN/final_report.json` for the recorded mathematical result and evidence references. A `PASS` records an accepted candidate. `target_complete` is true when the accepted candidate resolves the full original target. A permitted partial result can pass with `target_complete: false`. Read `answer_mode` and the original verifier records for the exact result. `run_status` describes execution separately from mathematical acceptance. Auditor and Kernel provide model-based natural-language review.
+In the problem directory, open the relevant turn's `work/turnNNN/final_report.json`. For the first example, the path is `outputs/even-square/work/turn001/final_report.json`.
 
-`results/findings/README.md` and `archive.md` index the independently checked manuscripts. Original findings and their exact verification scope accumulate across turns. Rejected drafts remain outside that archive and their review records remain available to the Director for repair.
+| Question | Field to read |
+|---|---|
+| Did execution finish normally? | `run_status` describes execution. A successful process exit can still leave the mathematics open. |
+| What did the reviewers accept? | `result` records the verdict. For `PASS`, check `answer_mode` and the proof and review records under `artifact_refs` to distinguish a proof from a permitted counterexample or other outcome. |
+| Did that result cover the entire question? | Look for `result: PASS` together with `target_complete: true`. A permitted partial result can pass while `target_complete` is false. |
+| Why did PACE take this route? | `execution_mode`, `mode_source` and `mode_reason` record the selection. `reason_code` explains the stop. |
 
-PACE records mathematical originals and runtime events. The Web application generates the user-facing brief, thematic results overview, activity cards, reader copies and downloads. These presentation documents are not required inputs for core execution or recovery. Explicit report and paper tasks are described below.
+Auditor and Kernel use model-based natural-language review. A failed candidate leaves the claim open unless there is a separate verified disproof. For example, a checked bound for a special case does not establish a bound for the full class.
+
+For results across turns, start with `results/findings/catalog.md`. `archive.md` in the same directory links the original manuscripts and verification records, including earlier versions. Check their hypotheses before reusing a result. The Web application can generate reader copies and downloads from the saved evidence.
 
 The core stores `orientation/`, `round1/`, `round2/` and `finalization/` directly
 under each `work/turnNNN/`. RCI keeps original manuscripts in numbered
 phase directories such as `rci/attempt_001/001_conjecture_explorer/candidate.md`
 and `rci/attempt_001/004_mechanism_critic/review.md`. The round's research
 handoff links the active question, latest evidence and committed phase files.
-Web reader links point to those originals. Core resumes from the saved phase
-checkpoints.
+Web reader links point to those originals. PACE resumes from the saved phase checkpoints.
 
 ## Continue with a new question
 
-After the current turn has ended, write your next research question in a UTF-8 file named `followup.md`, then add it to the topic:
+Once a turn has ended, put the next question in `followup.md`. Specify what remains open and which assumptions must stay fixed.
 
 ```bash
-pace continue \
-  --run-dir outputs/even-square \
-  --message followup.md \
-  --model gpt-6.1-sol --reasoning-effort high \
-  --web-search-mode on
+pace continue --run-dir outputs/even-square --message followup.md \
+  --mode research --model YOUR_MODEL --reasoning-effort high
 ```
 
-This starts the next numbered turn in the same problem directory. Earlier turn artifacts and accumulated findings remain available, while each turn records its own outcome and runtime facts. State the new target explicitly; a previous accepted target does not settle the new one.
-
-Each new `continue` turn selects its mode from the current request when `--mode` is omitted, preserving prior work as context. Add `--mode research` or `--mode proof` to choose explicitly. `resume` does not make a new selection. Select models and search settings appropriate to the new turn.
+After `turn001`, this starts `turn002` in the same directory. Findings remain available with their original scope. The new target gets its own verdict. To finish an interrupted step in `turn001`, use `resume` instead.
 
 ## Resume an interrupted turn
 
-Stop the previous Host and its owned model/tool processes before resuming. The CLI and Python API use the same single-writer lock. A surviving child process must stop before another writer can acquire the workspace.
+1. If retries are still running, wait for the [retry policy](configuration.md#retries-and-interruptions) to finish. Only one process can write to a problem directory. Check that the old process and its workers have stopped.
+2. Fix the reported problem. For a custom endpoint, restore its URL and credentials in the launching environment.
+3. Pass the original **problem directory** containing `work/` and `results/`.
 
 ```bash
-pace resume --run-dir outputs/even-square \
-  --model gpt-6.1-sol --reasoning-effort high --web-search-mode on
+pace resume --run-dir outputs/even-square
 ```
 
-`resume` continues the selected saved task. It preserves the target, mode, resource snapshot, proof-loop limit and committed outputs. `--resource-variant`, `--max-proof-states` and `--mode` are not resume options. Completed mathematical work is reused without another model call. An unfinished writing request takes priority, including a paper awaiting its PDF. After delivery, resume returns to the saved mathematical checkpoint.
+PACE restores the saved provider, model, effort, search settings, timeout and parallelism when available. It keeps the target, mode, prompt snapshot and proof-state limit. You can override execution settings such as `--max-parallel-agents`. `--mode`, `--resource-variant` and `--max-proof-states` are unavailable on `resume`. Changing provider, model or tools can prevent reuse of a partially completed model conversation. For an incompatible saved protocol, use the PACE version that created the turn.
 
-Resume requires a resource snapshot with the current workflow and verification protocol. To resume an experiment with an older snapshot, use the version of PACE that created it.
+| Where work stopped | What happens on resume |
+|---|---|
+| Proof revision, research assignment or review | PACE reuses committed steps. An unfinished model call may need to run again. |
+| Parallel work | Completed handoffs and reserved states are retained. The pending work uses the saved checkpoint. |
+| Selected writing request | An unfinished request takes priority. If mathematical work remains after that command returns, run `resume` again. See [PDF build states](#check-the-latest-paper-build). |
+| Completed mathematical turn with no pending work | PACE returns the recorded outcome. Use `continue` to request further research. |
 
-A service failure retains its concrete diagnostic and stops subsequent model dispatches in that Host session. Correct the service or environment before resuming. A new literal question uses `continue` or a new problem ID, preserving the committed original.
-
-At a saved research Director boundary, `pace resume --run-dir PATH --finalize` explicitly closes research with the current findings. It does not grant whole-target mathematical acceptance. Pending mathematical work or verification must first reach a resumable boundary.
-
-A completed artifact and its owning task checkpoint are saved before call success is published. Later log or Web presentation failures do not repeat that completed task. Incomplete attempts and their diagnostics remain in the turn directory.
+**End research deliberately.** At a saved Director decision boundary, `pace resume --run-dir outputs/my-conjecture --finalize` closes research with the available evidence. Finish pending work and reviews first. Closing the turn does not grant mathematical approval.
 
 ## Write a report or paper
 
-Writing uses two independent paths over the run's existing evidence. Supply the complete writing request in `writing-request.md` and optional additional requirements in a UTF-8 file.
+Writing is optional in both modes. Choose either path below. The paper can use the saved evidence directly, without a report. A writing request cannot change the mathematical verdict.
+
+Write a UTF-8 file named `writing-request.md` describing the intended audience, language, conclusions to cover and remaining gaps. Each command below starts a new writing task. Supply the desired provider, model and effort for each command if the defaults do not fit your setup.
+
+### Markdown report
 
 ```bash
 pace outline --run-dir outputs/even-square --message writing-request.md
 pace report --run-dir outputs/even-square --outline results/outline.md
+```
 
+The outline is saved as `results/outline.md` and the report as `results/research_report.md`.
+
+### LaTeX paper and PDF
+
+Prepare the [PDF tools](installation.md#paper-pdf-tools) and run `pace doctor --pdf` to check compilation locally.
+
+```bash
 pace paper-outline --run-dir outputs/even-square --message writing-request.md
 pace paper --run-dir outputs/even-square --outline results/paper_outline.md
 ```
 
-Each command accepts execution settings such as `--model`, `--reasoning-effort` and `--web-search-mode`. Add `--requirements FILE` for additional requirements. Report and paper writing freeze the selected outline. The current PACE outline carries its original instructions. For a standalone outline, supply its instructions with `--message`. Requesting a new outline keeps the last delivered report or paper available. The paper path can use the existing research directly.
+For both paths, `--message` and `--requirements` take files from your shell. Relative `--outline` paths start at the problem directory. A current PACE outline carries the original request. For a standalone outline, pass `--message` too. Use `--requirements FILE` for additional instructions. Starting a new outline preserves the last delivered document.
 
-Each step uses one author task with its Composer provenance, saved output and delivery/format checks. Writing preserves mathematical targets, evidence and verifier decisions. It cannot fill a missing mathematical proof or turn an unfinished target into PASS. A new request starts a new writing attempt; `pace resume --run-dir PATH` continues the selected unfinished attempt.
+### Check the latest paper build
 
-Reports are written to `results/research_report.md`. Paper sources and their local dependencies are written under `results/paper/`, with a successful build at `results/paper/main.pdf`. The saved NeurIPS preprint template is used without a checklist or submission questionnaire.
+Inspect `paper_build` and `paper_source` in the command output. The source and PDF have separate delivery states. PACE uses `latexmk` with XeLaTeX and records diagnostics in the attempt's `build.json` and `build.log`.
 
-PACE runs `latexmk -xelatex` from the saved source directory. `latexmk` manages compilation and bibliography passes and writes its outputs to a temporary directory. PACE publishes the PDF after a successful build and records source delivery and PDF build status separately. When a replacement fails to compile, the last successful PDF stays in `results/paper/`. The command returns the new attempt’s source path and build status. Resume can retry compilation from that source without calling the author again. The committed mathematical verdict comes from independent verification. The external Web application organizes reader copies and download archives.
+| Latest attempt | What to do |
+|---|---|
+| `COMPLETE` | Open `results/paper/main.pdf` and `results/paper/main.tex`. Check the build diagnostics for citation or reference warnings. |
+| Interrupted while writing or building, with a pending request | Run `pace resume --run-dir outputs/even-square`. A saved, accepted source can be built without asking the author to write it again. |
+| `UNAVAILABLE` or `FAILED` | This build has ended. Check the toolchain or LaTeX errors. `resume` returns to the mathematical task. To compile the same draft locally, copy the attempt's source directory and run `latexmk -norc -xelatex -no-shell-escape main.tex` in the copy. A new `pace paper` request can call the author again. |
+
+A failed revision can leave the **previous** successful bundle in `results/paper/`. Use the latest attempt under `work/turnNNN/finalization/papers/paper/attempt-NNNN/paper/` for its source and logs. A local build in a copy leaves PACE's recorded status unchanged.
 
 ## Run a batch
 
