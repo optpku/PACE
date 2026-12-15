@@ -16,7 +16,7 @@ Director may recommend a method in `prompt_brief` or name its file in
 | [Mechanism adaptation](adapt-or-replace-mechanism/SKILL.md) | Transfer a source argument or replace its failed ingredient. | Planner, Research, Prover |
 | [Object construction](construct-object-under-properties/SKILL.md) | Build an admissible object and prove its needed properties. | Research, Prover |
 | [Algorithm construction](construct-algorithm-under-contract/SKILL.md) | Define legal operations and prove their guarantees and cost. | Research, Prover |
-| [Counterexamples](construct-counterexamples/SKILL.md) | Produce an admissible witness at the exact challenged scope. | Research, Prover |
+| [Counterexamples](construct-counterexamples/SKILL.md) | Test a witness at the exact challenged scope, including simple cycle counts on small graphs. | Research, Prover |
 | [Toy and boundary cases](explore-toy-and-boundary-cases/SKILL.md) | Diagnose signs, endpoints, scaling, or suspected obstructions. | Research, Prover |
 | [Bounds and rates](refine-bounds-rates-and-constants/SKILL.md) | Solve a recurrence and derive the requested error or resource bound. | Research, Prover |
 | [Mathematical exposition](mathematical-exposition/SKILL.md) | Explain established results and their mechanism. | Writer, Editor |

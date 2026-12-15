@@ -4,8 +4,11 @@ import subprocess
 import pytest
 
 from pace.cli import main
+from pace.agents import research
+from pace.agents.prompt_composer import delivery_instruction
+from pace.artifacts.workspace import RunWorkspace
 from pace.runtime.paper import build_paper
-from pace.runtime.prompts import materialize_run_resources, validate_resource_snapshot
+from pace.runtime.prompts import materialize_run_resources, prompt_root, validate_resource_snapshot
 
 
 def test_list_problems_in_empty_workspace(tmp_path, capsys):
@@ -21,6 +24,29 @@ def test_installed_resources_create_a_complete_snapshot(tmp_path, monkeypatch, v
     validate_resource_snapshot(snapshot, resource_variant=variant)
     manifest = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["resource_variant"] == variant
+    assert "skills/construct-counterexamples/scripts/cycle_spectrum.py" in manifest["files"]
+    for kind, skill in [("report", "research-report-composition"), ("paper", "theory-paper-composition")]:
+        author = snapshot / "prompts" / f"{kind}_writer" / "writer.md"
+        assert skill in author.read_text(encoding="utf-8")
+        composition = snapshot / "skills" / skill / "SKILL.md"
+        ref = "../mathematical-claim-preservation/SKILL.md"
+        assert ref in composition.read_text(encoding="utf-8")
+        assert (composition.parent / ref).is_file()
+
+
+@pytest.mark.parametrize("variant", ["standard", "weak"])
+def test_research_reply_contract_respects_the_current_task(tmp_path, monkeypatch, variant):
+    monkeypatch.delenv("PACE_REASATLAS_SKILL_DIR", raising=False)
+    ws = RunWorkspace.create(tmp_path, "handoff")
+    materialize_run_resources(ws.root, resource_variant=variant)
+    fixed = research.build_instructions(workdir=ws.root, resources=prompt_root(ws.root), mode="research")
+    assert "Return the assigned path when finished." not in fixed
+    assert "JSON receipt" in fixed and "no reply format is specified" in fixed
+    task = delivery_instruction(ws.root, {"direct_progress": variant == "standard"}, with_reporter=True)
+    if variant == "standard":
+        assert "LOCAL_RESULT" in task and "METHOD_OBSTRUCTION" in task
+    else:
+        assert "A separate Reporter" in task and "Do not write a delta" in task
 
 
 @pytest.mark.parametrize(

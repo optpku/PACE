@@ -22,6 +22,7 @@ dist/
 !/tests/test_structured_progress.py
 !/tests/test_public_api.py
 !/tests/test_final_assembly.py
+!/tests/test_counterexample_skill.py
 /AGENTS.md
 /src/resources/skills/reasatlas-query/
 

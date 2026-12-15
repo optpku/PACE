@@ -11,6 +11,20 @@ findings, proof passages, and applicable verification records specify what
 the research established. A previous manuscript, an outline, or editorial
 approval cannot replace those inputs.
 
+## Check claims added for exposition
+
+Apply the same source check to captions, introductory contrasts and remarks.
+For a sentence beginning “if we drop this hypothesis”, identify the new class
+and the unchanged conclusion. Can an existing counterexample still belong to
+the new class? If it can, it still refutes the universal claim there.
+
+For example, permitting loops leaves every simple graph admissible. A loop
+supplies a length-one cycle only in a graph that actually contains one, and
+only under a convention that counts it. If the source only treats simple
+graphs, a sufficient sentence is “Throughout, graphs are simple.” Omit
+speculation about additional cases. Keep a missing step visible when the
+main argument depends on it. Check this during the same writing pass.
+
 ## Inspect a result before describing it
 
 For each substantive result, open its statement, connected definitions, proof,
