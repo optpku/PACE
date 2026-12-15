@@ -90,6 +90,8 @@ def run_python(code: str, *, timeout_seconds=15, deadline=None, root=None) -> di
         ) as child, selectors.DefaultSelector() as selector, (
             tracked_model_process(root, child, kind="math") if root else nullcontext()
         ) as cancelled:
+            if child.stdout is None:
+                raise RuntimeError("computation process started without an output pipe")
             selector.register(child.stdout, selectors.EVENT_READ)
             try:
                 while True:

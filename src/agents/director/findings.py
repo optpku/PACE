@@ -16,6 +16,7 @@ from pace.artifacts.results import (
     FINDINGS_STATE_REF,
     cited_manuscripts,
     committed_finding_refs,
+    finding_aliases,
     finding_entries,
     publication_archive_refs,
     relocate_links,
@@ -125,7 +126,7 @@ def _manuscript_sources(
     def include(ref):
         nonlocal published
         stable = ref.partition("/assignment/snapshot/")[2] or ref
-        if not stable.startswith("results/findings/"):
+        if not stable.startswith(("results/findings/", "work/state/findings/")):
             include_original(ref)
             return
         snapshot = root / ref if stable != ref else None
@@ -134,14 +135,19 @@ def _manuscript_sources(
             if candidate.is_file():
                 snapshot = candidate
         if snapshot:
-            # The Host's reader copy links its original and receipt on the last
-            # and first lines. Match both to one publication, even after UPDATE.
-            lines = (
-                public_file(root, snapshot.relative_to(root).as_posix())
-                .read_text()
-                .splitlines()
-            )
-            linked = set()
+            # New snapshots use private bindings. Older copies carried two links.
+            snapshot_ref = snapshot.relative_to(root).as_posix()
+            public_file(root, snapshot_ref)
+            context = root / snapshot_ref.split("/snapshot/")[0] / "context.json"
+            frozen = json.loads(context.read_text()) if context.is_file() else {}
+            origin = next((
+                item["finding_origin"] for item in frozen.get("bindings", ())
+                if item.get("source_ref") == stable
+                and item.get("ref") == snapshot_ref
+                and "finding_origin" in item
+            ), None)
+            lines = [] if origin else snapshot.read_text().splitlines()
+            linked = set(origin or ())
 
             def collect(path):
                 if path.is_relative_to(root):
@@ -162,7 +168,7 @@ def _manuscript_sources(
                 (
                     row
                     for row in history
-                    if row["ref"] == stable
+                    if stable in finding_aliases(row)
                     and {row["source_ref"], row["verification_ref"]} <= linked
                 ),
                 None,
@@ -551,6 +557,8 @@ def _check_finding(
                 },
                 outcome.host.get("call_id", ""),
             )
+    if record is None:
+        raise ValueError("missing independent finding review receipt")
     verdict = record["verdict"]
     if verdict.get("stage_status") == "VERIFIER_ERROR":
         return False
@@ -796,7 +804,7 @@ def _check_application_group(
                             raise ValueError("commissioned local scope must bind its original task")
                         kind = "LOCAL_APPLICATION_SCOPE"
                     item["work_order"] = binding(root, order, kind=kind)
-        refs = [*(finding["refs"] if publication else ()), *siblings]
+        refs = [*(finding["refs"] if publication and finding is not None else ()), *siblings]
         if compact and publication:
             request["publication_inputs"] = list(
                 dict.fromkeys(r for r in refs if (root / r).is_file())

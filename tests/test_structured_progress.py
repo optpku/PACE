@@ -10,11 +10,8 @@ from pace.artifacts.workspace import RunWorkspace
 @pytest.mark.parametrize("receipt,expected", [
     ({"outcome": "METHOD_OBSTRUCTION", "summary": "  The estimate needs square summability.  "},
      ("METHOD_OBSTRUCTION", "The estimate needs square summability.")),
-    (None, ("LOCAL_RESULT", "This is the saved legacy result.")),
-    ({"outcome": "NOT_A_PROGRESS_OUTCOME", "summary": "Invalid receipt"},
-     ("LOCAL_RESULT", "This is the saved legacy result.")),
 ])
-def test_direct_handoff_prefers_bound_progress_and_keeps_legacy_manuscripts(
+def test_direct_handoff_prefers_bound_progress(
     tmp_path, monkeypatch, agent, receipt, expected,
 ):
     run = RunWorkspace.create(tmp_path, "research")

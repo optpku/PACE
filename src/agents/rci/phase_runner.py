@@ -84,9 +84,8 @@ class RciBudgetExhausted(RuntimeError):
         if path.is_file() and not path_has_symlink_component(root, path):
             try:
                 content = path.read_bytes()
-                last = content.decode("utf-8").rstrip().rsplit("\n\n", 1)[-1]
-                kind, _, summary = last.partition(": ")
-                if kind in {"LOCAL_RESULT", "METHOD_OBSTRUCTION"} and summary.strip():
+                note, marker, tail = content.decode("utf-8").rpartition("<!-- end-of-lead -->")
+                if marker and note.strip() and not tail.strip():
                     lead = _relative_ref(path, root)
                     outputs[lead] = digest(content)
             except UnicodeDecodeError:
@@ -299,11 +298,15 @@ class RciPhaseRunner:
             background = set(priorities).intersection(normalized.get("SOURCE", ())) - other_inputs
 
         if exploration_seconds:
-            prompt_seed += (
-                f"\nThis initial exploration has a {exploration_seconds}-second allowance. "
-                "When a usable lead emerges, save change.md as one complete write with its closing "
-                "LOCAL_RESULT or METHOD_OBSTRUCTION paragraph, or submit the finished original immediately."
-            )
+            allowance = f"\nThis initial exploration has a {exploration_seconds}-second allowance. "
+            # A phase already in progress owns its original completion instructions.
+            frozen = assembly["phase_inputs"]["prompt"] if assembly else ""
+            guidance = frozen.partition(allowance)[2].partition("\n")[0]
+            prompt_seed += allowance + (guidance or (
+                "When a usable lead emerges, write change.md in one operation ending with "
+                "<!-- end-of-lead --> so it can be recovered if interrupted. "
+                "Report any mathematical outcome only in the structured progress field."
+            ))
         final_prompt = build_prompt(
             workdir=root,
             task=prompt_seed,
@@ -355,6 +358,7 @@ class RciPhaseRunner:
                 raise RciPhaseError("invalid exploration budget checkpoint", phase=phase)
             if not stopped and receipt_ref not in outputs:
                 raise RciPhaseError("committed RCI receipt is missing", phase=phase)
+            receipt = None
             for ref, expected in outputs.items():
                 path = root / ref
                 content = path.read_bytes() if path.is_file() and not path_has_symlink_component(root, path) else None
@@ -373,6 +377,8 @@ class RciPhaseRunner:
             )
             if stopped:
                 raise RciBudgetExhausted(cached["budget_reason"], lead_ref=next(iter(outputs), ""))
+            if not isinstance(receipt, dict):
+                raise RciPhaseError("invalid committed RCI receipt", phase=phase)
             return RciPhaseResult(receipt, tuple(outputs))
 
         previous = set(assembly["finding_refs_before"])
@@ -575,6 +581,7 @@ class RciPhaseRunner:
                         **remaining_budget(),
                         "resume_from_call_ref": author_ref,
                         "read_scope": "declared",
+                        "graph_phase": True,
                         "archive_refs": archive,
                         "target_contract_id": str(target_contract_id),
                         "round_index": round_index,
@@ -738,7 +745,7 @@ class RciPhaseRunner:
                     diagnostics=routing_errors,
                     reason_code="phase_receipt_invalid",
                 )
-            accept_receipt(payload)
+            accepted_result = accept_receipt(payload)
         update_agent_call_deliverable(
             root,
             call_id=str(result.host.get("call_id") or ""),

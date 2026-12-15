@@ -442,6 +442,7 @@ def _semantic_call_once(
                 "stage": call_name,
                 "archive_refs": (host_metadata or {}).get("archive_refs", ()),
                 "read_scope": (host_metadata or {}).get("read_scope", ""),
+                "graph_phase": host_metadata.get("graph_phase", False),
                 "protected_input_refs": (host_metadata or {}).get(
                     "protected_input_refs", ()
                 ),

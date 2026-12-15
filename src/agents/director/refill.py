@@ -47,14 +47,22 @@ def propose(engine, state, manifest, completed, free, control_context):
     path = engine.workdir / engine._round_ref(first, f"refill-choice-{index}.json")
     left = state.max_proof_states - state.proof_states_used
     rounds = None if engine.max_rounds is None else engine.max_rounds - state.round_index
-    capacity = min(free, left, rounds - 1 if rounds is not None else free)
-    if capacity < 1 or (not path.is_file() and budget_exhausted(engine.workdir)):
+    # A saved choice already owns its dispatch. On recovery free slots may
+    # open in another order. The executor still caps simultaneous workers.
+    saved_choice = path.is_file()
+    slots = engine.max_parallel_agents if saved_choice else free
+    capacity = min(slots, left, rounds - 1 if rounds is not None else left)
+    if capacity < 1 or (not saved_choice and budget_exhausted(engine.workdir)):
         return None
     if any(t["agent_id"] not in {"research", "rci"} for t in manifest["tasks"]):
         return None
     context = _read_json(engine.workdir / engine._round_ref(first, "director_context.json"))
     inputs = context["decision_inputs"].copy()
     inputs.update(proof_states_remaining=left, research_rounds_remaining=rounds)
+    from pace.runtime.prompts import shared_research
+    from pace.runtime.research_graph import brief
+
+    shared = shared_research(engine.workdir)
     summary = []
     for i, ticket in enumerate(manifest["tasks"], first):
         result = completed.get(i)
@@ -64,7 +72,7 @@ def propose(engine, state, manifest, completed, free, control_context):
         if result and result.last_specialist_result_ref in result.completed_result_refs:
             row["status"] = "HANDOFF_READY"
             progress = engine.workdir / engine._round_ref(i, "progress.md")
-            if progress.is_file() and not progress.is_symlink():
+            if not shared and progress.is_file() and not progress.is_symlink():
                 row["unverified_report"] = progress.read_text(encoding="utf-8")[:700]
         summary.append(row)
     instructions = (
@@ -74,10 +82,36 @@ def propose(engine, state, manifest, completed, free, control_context):
         "If waiting for evidence, planning, or assembly is better, choose STOP with "
         "NO_ACTIONABLE_TASK and a rationale. This only drains the batch.\n"
         + json.dumps(summary, ensure_ascii=False))
+    if shared and not path.is_file():
+        # Keep the initial prompt stable across a retry, even if other workers finished.
+        frozen = path.with_name(f"refill-context-{index}.json")
+        if not frozen.is_file():
+            _write_json_atomic(frozen, {"instructions": instructions + brief(engine.workdir), "capacity": capacity})
+        request = _read_json(frozen)
+        instructions = request["instructions"]
+        # Resume the same Director request if completions were observed in a
+        # different order. Never raise a user-reduced concurrency or budget cap.
+        capacity = min(request.get("capacity", capacity), engine.max_parallel_agents, left,
+                       rounds - 1 if rounds is not None else left)
+
+    def validated_tasks(decision):
+        if decision.action is DirectorAction.STOP:
+            return ()
+        tasks = (replace(decision, parallel_tasks=()), *decision.parallel_tasks)
+        if len(tasks) > capacity or any(t.agent_id not in {"research", "rci"} for t in tasks):
+            return ()
+        validate_director_reference_bindings(decision, engine.workdir)
+        for task in tasks:
+            error = next(director_obligation_errors(
+                task, inputs["obligation_versions"], inputs["obligation_branches"], root=engine.workdir), None)
+            if error:
+                raise error
+        return tasks
 
     def accept(payload):
         decision = _coerce_decision(payload)
-        validate_director_reference_bindings(decision, engine.workdir)
+        if not validated_tasks(decision) and decision.action is DirectorAction.DISPATCH:
+            raise ValueError("refill requires independent research within available capacity")
         _write_json_atomic(path, decision.to_json())
         return decision
 
@@ -92,20 +126,13 @@ def propose(engine, state, manifest, completed, free, control_context):
         ))
         if not path.is_file():
             accept(payload)
-    decision = _coerce_decision(_read_json(path))
-    if decision.action is DirectorAction.STOP:
+    proposed = validated_tasks(_coerce_decision(_read_json(path)))
+    if not proposed:
         return None
-    proposed = (replace(decision, parallel_tasks=()), *decision.parallel_tasks)
-    if len(proposed) > capacity or any(t.agent_id not in {"research", "rci"} for t in proposed):
-        return None
-    validate_director_reference_bindings(decision, engine.workdir)
     contexts = list(manifest["contexts"])
+    decision_ref = path.relative_to(engine.workdir).as_posix() if shared else ""
     for i, task in enumerate(proposed, index):
-        error = next(director_obligation_errors(
-            task, inputs["obligation_versions"], inputs["obligation_branches"]), None)
-        if error:
-            raise error
-        refs = engine._assignment_input_refs(task, i, snapshot_round=first)
+        refs = engine._assignment_input_refs(task, i, snapshot_round=first, decision_ref=decision_ref)
         contexts.append({"round_index": i, "input_refs": list(refs), **engine._context_binding(i)})
     ref = refill_ref(engine, manifest)
     next_state = replace(state, pending_assignment_ref=ref,

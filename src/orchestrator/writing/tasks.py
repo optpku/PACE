@@ -207,8 +207,9 @@ def complete_writing(ws, action, llm):
         )
     elif action == "paper":
         completed = TheoryPaperWriter(llm=llm, workdir=ws.root).update()
-        if completed:
-            return ws.root / paper_artifacts(ws.root)["paper_source"]
+        if not completed:
+            raise ValueError("paper failed; resume its saved writing task")
+        return ws.root / paper_artifacts(ws.root)["paper_source"]
     else:
         raise ValueError(f"Unknown writing action: {action}")
     if not completed:

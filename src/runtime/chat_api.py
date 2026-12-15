@@ -9,7 +9,9 @@ import os
 import time
 import urllib.request
 import uuid
+from collections import OrderedDict
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import NotRequired, TypedDict
@@ -29,7 +31,8 @@ from pace.artifacts.workspace import (
     path_has_symlink_component,
     work_ref,
 )
-from pace.runtime import math_tool, research_tools
+from pace.runtime import math_tool, research_graph, research_tools
+from pace.runtime.chat_admission import request_limit
 from pace.runtime.chat_compaction import ChatView, codex_compact, recall
 from pace.runtime.chat_memory import MEMORY_ROLES, search_memory
 from pace.runtime.chat_http import (
@@ -87,7 +90,7 @@ class _RequestFailure(RuntimeError):
         self.provider_error = diagnostics
 
 
-def _send_http(request, key, deadline, request_id, number, *, probe=False):
+def _send_http(request, key, deadline, request_id, number, *, probe=False, deadline_scope="role"):
     attempt_id = uuid.uuid4().hex
     kind = "probe" if probe else "completion"
     metadata = {
@@ -103,6 +106,7 @@ def _send_http(request, key, deadline, request_id, number, *, probe=False):
     failure = None
     response = None
     body = ""
+    retry_reason = ""
     try:
         response = attempt.run(request, key)
         metadata["usage"] = response["usage"]
@@ -114,7 +118,17 @@ def _send_http(request, key, deadline, request_id, number, *, probe=False):
                     "short recovery probe did not return a completion", False
                 )
     except HTTPAttemptError as exc:
-        body = exc.body
+        body = exc.body.replace(key, "[REDACTED]") if key else exc.body
+        if body:
+            try:
+                details = json.loads(body)
+            except ValueError:
+                details = {}
+            if isinstance(details, dict) and details.get("event_type") in {
+                "error", "response.failed", "response.incomplete",
+            }:
+                metadata["stream_failure"] = details
+        retry_reason = exc.retry_reason
         failure = (str(exc), type(exc).__name__, exc.transient)
     except (OSError, ValueError, http.client.HTTPException) as exc:
         error_type, transient = network_failure(exc)
@@ -123,13 +137,13 @@ def _send_http(request, key, deadline, request_id, number, *, probe=False):
             error_type,
             transient,
         )
-    # A socket timeout at the end of the overall allowance is a role deadline.
+    # Distinguish an exhausted request allowance from the enclosing role cap.
     failure_phase = attempt.phase
     try:
         remaining_seconds(deadline)
     except RoleDeadline as exc:
         failure = (str(exc), type(exc).__name__, True)
-        failure_phase = "role_deadline"
+        failure_phase = deadline_scope + "_deadline"
     diagnostics = {
         **metadata,
         "status": attempt.status,
@@ -144,6 +158,8 @@ def _send_http(request, key, deadline, request_id, number, *, probe=False):
             error_type=error_type,
             transient=transient,
         )
+        if retry_reason:
+            diagnostics["retry_reason"] = retry_reason
         _record_http("CHAT_REQUEST_FAILURE", attempt_id, **diagnostics)
         raise _RequestFailure(message, {**diagnostics, "body": body}) from None
     assert response is not None
@@ -193,6 +209,9 @@ def _resume_messages(root, directory, context, capabilities, initial, *, legacy=
     previous = resumed_call(root, current)
     calls = call_directory(root, context["call_ref"]).parent
     if explicit_ref:
+        if previous is None:
+            # A legacy shared home can only migrate via its saved artifacts.
+            return initial
         candidates = [(root / explicit_ref, previous)]
     elif context.get("resume_from_call_ref") == "":
         # An explicit empty reference selects a new conversation.
@@ -217,6 +236,19 @@ def _resume_messages(root, directory, context, capabilities, initial, *, legacy=
                 candidates.append((record_path, record))
     for record_path, record in candidates:
         chats = sorted(record_path.parent.glob("attempts/*/chat.json"), reverse=True)
+        visited = set()
+        while explicit_ref and not chats:
+            if record_path in visited:
+                raise ValueError("cycle in saved conversation continuation")
+            visited.add(record_path)
+            ancestor = resumed_call(root, record)
+            if ancestor is None:
+                break
+            # Setup can fail before a conversation is written. Follow only
+            # the Host-bound chain, validating task/role/home at every step.
+            record_path = root / record["resume_from_call_ref"]
+            record = ancestor
+            chats = sorted(record_path.parent.glob("attempts/*/chat.json"), reverse=True)
         if explicit_ref and not chats:
             raise ValueError("selected call has no saved API conversation")
         for chat in chats:
@@ -235,14 +267,17 @@ def _resume_messages(root, directory, context, capabilities, initial, *, legacy=
             )
             # Permit only the exact old file-tool contract to gain the new
             # local tools. Never relax role, provider, input or output checks.
-            upgrade = bool(legacy and old_caps.get("request_contract") == legacy["request_contract"]
-                           and old_caps.get("tools") == legacy["tools"]
-                           and messages[0]["content"] == legacy["system"])
+            prior_contracts = [legacy] if isinstance(legacy, dict) else (legacy or ())
+            matched_legacy = next((item for item in prior_contracts
+                                   if old_caps.get("request_contract") == item["request_contract"]
+                                   and old_caps.get("tools") == item["tools"]
+                                   and messages[0]["content"] == item["system"]), None)
+            upgrade = matched_legacy is not None
             if upgrade and old_caps.get("provider") == "chat-completions":
                 # Decode a pre-migration journal only after explicit selection
                 # of the new provider. No legacy network route is available.
                 old_caps["provider"] = "responses"
-            expected = legacy if upgrade else capabilities
+            expected = matched_legacy if upgrade else capabilities
             if not correction:
                 keys += ("required_refs", "archive_refs")
             same_contract = (
@@ -297,6 +332,14 @@ def _resume_messages(root, directory, context, capabilities, initial, *, legacy=
                     research_tools.configure(tools, None, record)
                     if tools.execute(research_tools.FEEDBACK, {"review_id": value["review_id"]}) != value:
                         raise ValueError("saved mathematical feedback changed")
+                elif function["name"] == research_graph.SHARE:
+                    if not research_graph.graph_enabled(tools) or tools.role not in research_graph.WRITERS:
+                        raise ValueError("saved post outside research scope")
+                    research_graph.verify_post(root, args, message["tool_call_id"], record, tools.role, value)
+                elif function["name"] == "search_memory" and args.get("kind") == "graph":
+                    if not research_graph.graph_enabled(tools):
+                        raise ValueError("saved graph read outside research scope")
+                    research_graph.remember_read(tools, args, value, replay=True)
                 elif function["name"] == "search_memory":
                     if search_memory(tools, **args) != value:
                         raise ValueError("saved research memory selection changed")
@@ -315,16 +358,16 @@ def _resume_messages(root, directory, context, capabilities, initial, *, legacy=
                         )
                 elif function["name"] == "write_file":
                     writes[args["path"]] = args["content"]
+            checked = {}
             for ref, digest, saved_text in reads:
                 # Drafts may have been revised by this same conversation. Their
                 # final write is checked below; immutable inputs must still match.
                 if ref in writes:
                     continue
-                path = tools.path(ref)
-                if digest != hashlib.sha256(
-                    path.read_bytes()
-                ).hexdigest() and not _same_navigation_snapshot(
-                    root, ref, path, saved_text
+                if ref not in checked:
+                    checked[ref] = hashlib.sha256(tools.path(ref).read_bytes()).hexdigest()
+                if digest != checked[ref] and not _same_navigation_snapshot(
+                    root, ref, tools.path(ref), saved_text
                 ):
                     raise ValueError(f"saved conversation input changed: {ref}")
             for ref, content in writes.items():
@@ -396,8 +439,11 @@ def _resume_messages(root, directory, context, capabilities, initial, *, legacy=
             if runtime is not None and error_path.is_file():
                 diagnostics = json.loads(error_path.read_text())
                 runtime["probe_before_completion"] = (
-                    diagnostics.get("transient") is True
-                    or diagnostics.get("recovery_probe_failed") is True
+                    not diagnostics.get("retry_reason")
+                    and (
+                        diagnostics.get("transient") is True
+                        or diagnostics.get("recovery_probe_failed") is True
+                    )
                 )
             _write_json_atomic(directory / "chat.json", messages)
             cache = chat.with_name("compaction.json")
@@ -522,6 +568,23 @@ MEMORY_TOOL = _tool(
      "kind": {"type": "string", "enum": ["all", "finding", "obligation", "attempt", "progress", "definition"]}},
     [],
 )
+
+
+def memory_tool(view):
+    if not research_graph.graph_enabled(view):
+        return MEMORY_TOOL if view.can_search_memory else None
+    spec = MEMORY_TOOL["function"]
+    props = spec["parameters"]["properties"]
+    graph_only = not view.can_search_memory
+    kinds = [] if graph_only else props["kind"]["enum"]
+    return _tool("search_memory", ("" if graph_only else spec["description"] + " ")
+                 + "Use kind=graph to read current research. Focus on target, a claim or method ID, or * for all. "
+                 "Use after for newer posts and offset for the next page.",
+                 {**props, "kind": {"type": "string", "enum": [*kinds, "graph"]},
+                  "focus": {"type": "string"}, "after": {"type": "integer", "minimum": 0}},
+                 ["kind"] if graph_only else [])
+
+
 RECALL_TOOL = _tool(
     "recall_context", "Read an original exchange by message index after Codex compaction. Page using next_offset.",
     {"index": {"type": "integer"}, "offset": {"type": "integer"}}, ["index"],
@@ -542,18 +605,20 @@ class WorkspaceTools:
         self.output_dirs = tuple(filter(None, context.get("output_dirs", ())))
         self.role = str(context.get("role", "")).upper()
         self.declared_only = self.role in ISOLATED_ROLES or context.get("read_scope") == "declared"
+        self.review_deadline: float | None = None
+        self.graph_phase = self.role in research_graph.RCI_AUTHORS and bool(context.get("graph_phase"))
         self.blind = self.role in BLIND_PROBE_ROLES
         self.archives = (
             set() if self.blind else set(filter(None, context.get("archive_refs", ())))
         )
         if not self.blind and not self.declared_only:
-            # Public finding links must reach their exact manuscripts and reviews,
+            # Private finding identities must reach their exact manuscripts and reviews,
             # including evidence committed in an earlier turn. No directory grant.
             from pace.artifacts.results import finding_entries
 
             for row in finding_entries(self.root):
                 self.archives.update(
-                    row[key] for key in ("source_ref", "verification_ref")
+                    row[key] for key in ("ref", "source_ref", "verification_ref")
                 )
         from pace.contracts.research.memory import public_file
 
@@ -567,6 +632,8 @@ class WorkspaceTools:
             self.prior_attempts = tuple(prior_attempts(self.root))
             self.archives.update(ref for item in self.prior_attempts for ref in item["prior_refs"])
         self.messages = []
+        self._read_cache = OrderedDict()
+        self._resource_prefix = work_ref(self.root, "resources/")
         self.web = web_search and self.role == "SURVEY"
         self.timeout_seconds = timeout_seconds
         sources = next(
@@ -643,9 +710,9 @@ class WorkspaceTools:
             path.is_relative_to(Path(p).parent) for p in self.inputs if "/sources/" in p
         )
 
-    def execute(self, name, args):
+    def execute(self, name, args, *, operation_id=""):
         if name in getattr(self, "research_names", ()):
-            return research_tools.execute(self, name, args)
+            return research_tools.execute(self, name, args, operation_id=operation_id)
         if name == "run_python":
             if not self.can_compute:
                 raise ValueError("no computation tool in this role")
@@ -711,15 +778,29 @@ class WorkspaceTools:
                     saved = json.loads(receipt.read_text())
                     if saved.get("artifact_ref") == ref:
                         info = saved
-            result = handler(
-                path, source_info=info, **{k: v for k, v in args.items() if k != "path"}
-            )
+            # Per-call cache, after all scope, symlink and receipt checks.
+            # Never serve draft output from cache or use it for resume validation.
+            cache_key = None
+            frozen = ref in self.inputs or ref in self.archives or ref.startswith(self._resource_prefix)
+            if name == "read_file" and frozen and ref not in self.outputs:
+                stat = path.stat()
+                cache_key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns,
+                             stat.st_ctime_ns, json.dumps([args, info], sort_keys=True))
+                if cache_key in self._read_cache:
+                    self._read_cache.move_to_end(cache_key)
+                    return deepcopy(self._read_cache[cache_key])
+            result = handler(path, source_info=info, **{k: v for k, v in args.items() if k != "path"})
             for key in ("next_read", "next_search"):
                 if result.get(key) is not None:
                     result[key]["path"] = ref
             for match in result.get("matches", ()):
                 match["read_args"]["path"] = ref
-            return {"path": ref, **result}
+            receipt = {"path": ref, **result}
+            if cache_key is not None and len(result.get("content", "")) <= 32000:
+                self._read_cache[cache_key] = deepcopy(receipt)
+                if len(self._read_cache) > 64:
+                    self._read_cache.popitem(last=False)
+            return receipt
         if name == "write_file":
             if path.is_relative_to(self.source_cache):
                 raise ValueError("downloaded source versions are read-only")
@@ -749,7 +830,8 @@ class ResponsesLLM(CodexLLM):
 
     base_url: str = ""
     api_key_env: str = "PACE_API_KEY"
-    max_retries: int = 8
+    max_retries: int = 12
+    role_timeout_seconds: int | None = None
 
     def _request(self, messages, tools):
         key = os.environ.get(self.api_key_env, "")
@@ -771,21 +853,22 @@ class ResponsesLLM(CodexLLM):
 
         request = make_request(messages, tools)
         runtime = _request_context.get()
-        deadline = (
-            runtime["deadline"]
-            if runtime
-            else (
-                time.monotonic() + self.timeout_seconds
-                if self.timeout_seconds
-                else None
-            )
+        role_timeout = self.role_timeout_seconds or self.timeout_seconds
+        role_deadline = runtime["deadline"] if runtime else (
+            time.monotonic() + role_timeout if role_timeout else None
         )
+        request_deadline = time.monotonic() + self.timeout_seconds if self.timeout_seconds else None
+        deadline = min(d for d in (role_deadline, request_deadline) if d is not None) if (
+            role_deadline is not None or request_deadline is not None
+        ) else None
+        deadline_scope = "request" if request_deadline is not None and (
+            role_deadline is None or request_deadline < role_deadline
+        ) else "role"
         request_id = uuid.uuid4().hex
         failures = 0
         probe_first = runtime and runtime.pop("probe_before_completion", False)
         retry = 0
         while True:
-            remaining_seconds(deadline)
             if probe_first or failures == _FAILURES_BEFORE_PROBE:
                 try:
                     _send_http(
@@ -795,34 +878,41 @@ class ResponsesLLM(CodexLLM):
                         request_id,
                         retry + 1,
                         probe=True,
+                        deadline_scope=deadline_scope,
                     )
                 except _RequestFailure as exc:
-                    exc.provider_error.update(
-                        attempts=retry, recovery_probe_failed=True
-                    )
-                    raise _RequestFailure(
-                        f"{exc}; short recovery probe failed, conversation saved for resume",
-                        exc.provider_error,
-                    ) from None
+                    if (
+                        not exc.provider_error["transient"]
+                        or exc.provider_error["failure_stage"] in {"role_deadline", "request_deadline"}
+                    ):
+                        exc.provider_error.update(
+                            attempts=retry, recovery_probe_failed=True
+                        )
+                        raise _RequestFailure(
+                            f"{exc}; short recovery probe failed, conversation saved for resume",
+                            exc.provider_error,
+                        ) from None
                 probe_first = False
                 failures = 0
             try:
-                return _send_http(request, key, deadline, request_id, retry + 1)
+                return _send_http(request, key, deadline, request_id, retry + 1,
+                                  deadline_scope=deadline_scope)
             except _RequestFailure as exc:
                 details = exc.provider_error
                 if (
                     not details["transient"]
-                    or details["failure_stage"] == "role_deadline"
+                    or details["failure_stage"] in {"role_deadline", "request_deadline"}
                     or retry >= self.max_retries
                 ):
                     details.update(
                         attempts=retry + 1,
                         retry_budget_exhausted=details["transient"]
-                        and retry == self.max_retries,
+                        and retry >= self.max_retries,
                     )
                     raise
-                failures += 1
-                delay = _retry_delay_seconds(retry + 1)
+                # A transient stream event already confirms endpoint connectivity.
+                failures = 0 if details.get("retry_reason") else failures + 1
+                delay = _retry_delay_seconds(min(retry + 1, 20))
                 if deadline is not None:
                     delay = min(delay, max(0, deadline - time.monotonic()))
                 _record_http(
@@ -831,6 +921,7 @@ class ResponsesLLM(CodexLLM):
                     request_id=request_id,
                     http_attempt_id=details["http_attempt_id"],
                     delay_seconds=delay,
+                    retry_reason=details.get("retry_reason", ""),
                 )
                 time.sleep(delay)
                 retry += 1
@@ -915,9 +1006,16 @@ class ResponsesLLM(CodexLLM):
                 "Only run_python offers isolated computation. " + guidance
                 + "Document reproducible evidence in assigned artifacts. Computation never grants proof authority.",
             )
-        if tools.can_search_memory:
-            tool_specs.append(MEMORY_TOOL)
+        if memory_spec := memory_tool(tools):
+            tool_specs.append(memory_spec)
             system += " Use search_memory to recover prior approaches and exact dependencies before repeating work."
+        # Older conversations already had recall/math tools, before the
+        # role-scoped verification tools were introduced. Bind that exact
+        # intermediate protocol as well as the original file-only protocol.
+        legacy = (legacy, {
+            "system": system, "tools": [t["function"]["name"] for t in tool_specs],
+            "request_contract": _contract(self.base_url, tool_specs, read_scope),
+        })
         extra_specs, extra_guidance = research_tools.configure(tools, self, record)
         tool_specs.extend(extra_specs)
         system += extra_guidance
@@ -935,6 +1033,11 @@ class ResponsesLLM(CodexLLM):
             "required_refs": sorted(tools.inputs),
             "archive_refs": sorted(tools.archives),
             "request_max_retries": self.max_retries,
+            "request_timeout_seconds": self.timeout_seconds,
+            "role_timeout_seconds": self.role_timeout_seconds or self.timeout_seconds,
+            "request_concurrency_limit": request_limit(
+                self.base_url, os.environ.get(self.api_key_env, ""),
+            ),
             "request_contract": _contract(self.base_url, tool_specs, read_scope),
             "compaction": "codex-cli/thread/compact/start",
         }
@@ -964,9 +1067,11 @@ class ResponsesLLM(CodexLLM):
         protection.arm()
         requests = 0
         allowance = ledger_context.get("call_budget_seconds")
-        budget_limited = allowance is not None and (not self.timeout_seconds or allowance <= self.timeout_seconds)
-        timeout = allowance if budget_limited else self.timeout_seconds or None
+        role_timeout = self.role_timeout_seconds or self.timeout_seconds
+        budget_limited = allowance is not None and (not role_timeout or allowance <= role_timeout)
+        timeout = allowance if budget_limited else role_timeout or None
         deadline = started + timeout if timeout is not None else None
+        deadline_notice_sent = False
         tools.review_deadline = deadline
         token = _request_context.set(
             {
@@ -982,6 +1087,7 @@ class ResponsesLLM(CodexLLM):
             )
             tools.messages = messages
             view = ChatView(directory, messages)
+            used_tokens = 0
             while True:
                 from pace.runtime.sessions import model_failure
 
@@ -1015,6 +1121,25 @@ class ResponsesLLM(CodexLLM):
                     and not message.get("tool_calls")
                 )
                 if not pending and not terminal:
+                    # Preserve a handoff before the hard stop. This is guidance,
+                    # never a substitute for the role's independent acceptance.
+                    remaining = remaining_seconds(deadline)
+                    if (not deadline_notice_sent and timeout is not None and remaining is not None
+                            and remaining <= min(600, timeout / 10)):
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                "Host time notice: this invocation is approaching its hard time limit. "
+                                "Save the current argument in the assigned writable artifacts and prepare "
+                                "the required handoff now. State the exact proved scope and unresolved "
+                                "obligations; do not claim a missing proof or bypass independent review. "
+                                "Avoid rereading unchanged guides or starting a new research direction."
+                            ),
+                        })
+                        _write_json_atomic(directory / "chat.json", messages)
+                        _record_http("CHAT_ROLE_DEADLINE_NOTICE", invocation,
+                                     remaining_seconds=remaining_seconds(deadline))
+                        deadline_notice_sent = True
                     if requests == 0 and not (directory / "chat.json").is_file():
                         _write_json_atomic(directory / "chat.json", messages)
                     projection = view.project(
@@ -1022,9 +1147,14 @@ class ResponsesLLM(CodexLLM):
                         lambda event, end, **details: _record_http(
                             event, f"{invocation}:{end}", prefix_end=end, **details
                         ),
+                        used_tokens=used_tokens,
                     )
                     remaining_seconds(deadline)
                     response = self._request(projection, tool_specs)
+                    usage = response.get("usage") or {}
+                    used_tokens = usage.get("total_tokens") or (
+                        (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
+                    )
                     requests += 1
                     message = response["message"]
                     messages.append(message)
@@ -1080,7 +1210,10 @@ class ResponsesLLM(CodexLLM):
                                 "tool is not available for this invocation"
                             )
                         args = json.loads(function["arguments"])
-                        value = tools.execute(function["name"], args)
+                        if function["name"] == research_graph.SHARE:
+                            value = tools.execute(function["name"], args, operation_id=call["id"])
+                        else:
+                            value = tools.execute(function["name"], args)
                     except (ValueError, OSError, KeyError, TypeError) as exc:
                         value = {"error": str(exc)}
                     messages.append(

@@ -1,4 +1,4 @@
-"""One resumable, non-authoritative progress receipt per mathematical handoff."""
+"""Reporter handoffs and post-review editing have separate, non-authoritative receipts."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from pace.contracts.research.memory import (
     prepare_delta_payload,
     read_json,
 )
-from pace.contracts.research.progress import PROGRESS_OUTCOMES, author_progress
+from pace.contracts.research.progress import author_progress
 from pace.runtime.json_values import as_dict
 from pace.runtime.prompts import standard_workflow, render_prompt_template, standard_research
 from pace.runtime.schema import closed_object
@@ -78,7 +78,7 @@ def reporter_schema(request=None):
         row["ref"]
         for row in (request or {}).get("bindings", [])
         if not application_source_error(row["ref"], commissioned=compact)
-        and not (compact and request.get("candidate_ref")
+        and not (compact and request and request.get("candidate_ref")
                  and Path(row["ref"]).parent == Path(request["candidate_ref"]).parent / "verification")
     ]
     application = closed_object(
@@ -162,6 +162,7 @@ def reporter_schema(request=None):
         application["required"].remove("id")
         if request.get("author_submitted"):
             findings["maxItems"] = 0
+            attempt["properties"]["outcome"]["enum"].append("MANUSCRIPT_DELIVERED")
     return schema
 
 
@@ -492,19 +493,6 @@ def _candidate_progress(root, result_ref, context, route, original, applications
         applications=applications if passed else ())
 
 
-def _closing_progress(root, original, progress_by_ref):
-    progress = author_progress(progress_by_ref.get(original))
-    if progress:
-        return progress["outcome"], progress["summary"]
-    from pace.contracts.research.memory import public_file
-
-    paragraph = public_file(root, original).read_text().rstrip().rsplit("\n\n", 1)[-1]
-    outcome, sep, summary = paragraph.partition(": ")
-    if sep and summary.strip() and outcome in PROGRESS_OUTCOMES:
-        return outcome, summary
-    return None
-
-
 def _direct_progress(root, result_ref, result, context, route, applications, unresolved):
     """Record one unambiguous author handoff through the usual memory receipt."""
     folder = Path(result_ref).parent
@@ -530,19 +518,24 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
                            or not Path(ref).is_relative_to(folder) for ref in refs):
             raise ValueError("Direct review requires this RCI assignment's submitted originals")
         eligible = route["review_obligation_ids"]
-        if (eligible or len(refs) > 1) and not applications:
+        if len(refs) > 1 and not applications:
+            return None  # Reporter interprets the joint claim and its evidence.
+        if eligible and not applications:
             task = read_json(root, context["assignment_ref"])
             purpose = read_json(root, task["director_decision_ref"])["next_step_kind"]
-            if purpose == "LOCAL_REVIEW":
-                if len(refs) != 1:
-                    return None  # Several originals can require interpretation.
-            elif purpose in {"APPLY_EXISTING", "REASSESS"} or any(o != "target" for o in eligible):
-                return None  # Preserve a commissioned applicability judgment.
-        outcome, summary = (_closing_progress(root, refs[0], progress_by_ref) if len(refs) == 1 else None) or (
-            "LOCAL_RESULT", "RCI submitted its original argument for independent review.",
+            if purpose != "LOCAL_REVIEW" and (
+                purpose in {"APPLY_EXISTING", "REASSESS"} or any(o != "target" for o in eligible)
+            ):
+                return None
+        # Submission nominates the original for review. Only the author can
+        # supply an outcome here. A commissioned use is recorded separately.
+        progress = author_progress(progress_by_ref.get(refs[0])) if len(refs) == 1 else None
+        return _save_direct_progress(
+            root, result_ref, context, refs[-1],
+            progress["outcome"] if progress else "MANUSCRIPT_DELIVERED",
+            progress["summary"] if progress else "RCI submitted the original material for independent review.",
+            refs, refs, applications=applications,
         )
-        return _save_direct_progress(root, result_ref, context, refs[-1], outcome, summary,
-                                     refs, refs, applications=applications)
     if applications:
         if result["agent_id"] != "research":
             original = applications[0]["argument_ref"]
@@ -576,14 +569,12 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
         return None
     # Retain an explicit result or obstruction when supplied. An ordinary
     # single manuscript otherwise carries only a neutral delivery record.
-    progress = _closing_progress(root, original, progress_by_ref)
+    progress = author_progress(progress_by_ref.get(original))
     if progress:
-        outcome, summary = progress
+        outcome, summary = progress["outcome"], progress["summary"]
     else:
-        if not single_research:
-            return None
         outcome = "MANUSCRIPT_DELIVERED"
-        summary = "Research delivered the assigned manuscript. Its result and open questions are recorded in the original."
+        summary = "The author delivered the assigned manuscript without a separate progress claim."
     nominations = []
     if context.get("strengthening_base") and outcome in {"LOCAL_RESULT", "MANUSCRIPT_DELIVERED"}:
         nominations.append(original)
@@ -644,6 +635,7 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
     # Preserve their inputs; no absent review field can authorize a new use.
     route = {**route, "review_obligation_ids": route.get("review_obligation_ids", [])}
     if not (root / request_ref).is_file():
+        submitted, applications, unresolved = [], [], []
         if compact:
             submitted = _submitted_originals(result, folder)
             applications, unresolved = _bound_uses(context, route, result, submitted)
@@ -926,6 +918,8 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
         accepted = saved
 
     def project_accepted():
+        if accepted is None:
+            raise ValueError("cannot project Reporter progress without an accepted receipt")
         _project_reporter_delivery(root, folder, accepted)
         return accepted
 
@@ -996,14 +990,15 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
 
     # A path correction is a control task. Supply the previous receipt, all
     # diagnostics and exact allowed paths in the schema, not the entire library.
+    legacy_fields: dict[str, Any] = {} if request.get("schema_version") == "research_reporter_request/v3" else {
+        "branch_id": repr(request["branch_id"]),
+        "obligation_ids": repr(request["obligation_ids"]),
+    }
     correction = render_prompt_template(
         "reporter/decision_correction.md" if request.get("schema_version") == "research_reporter_request/v3" else "reporter/receipt_correction.md",
         workdir=root,
         receipt_ref=raw_ref,
-        **({} if request.get("schema_version") == "research_reporter_request/v3" else {
-            "branch_id": repr(request["branch_id"]),
-            "obligation_ids": repr(request["obligation_ids"]),
-        }),
+        **legacy_fields,
         proof_constraint=(
             "This handoff requires applications=[]. Remove any inadmissible applications "
             "and replace APPLICATION_PROPOSED with the outcome supported by the handoff. "
@@ -1058,7 +1053,10 @@ def build_instructions(
 ) -> str:
     from pace.agents.prompt_composer import compose_instructions
 
-    return compose_instructions(
+    return (
+        "For a RESULTS_LIBRARY assignment follow its editorial instructions and schema only. "
+        "All progress, nomination and review instructions below apply only to handoff tasks.\n\n"
+    ) + compose_instructions(
         workdir=workdir,
         role="RESEARCH_REPORTER",
         resources=resources,

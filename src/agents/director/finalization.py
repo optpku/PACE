@@ -294,6 +294,7 @@ def finalize_director_led(
             ],
         }
 
+    report = publish_results(ws, report)
     if profiler is not None:
         try:
             profiler.summary()
@@ -306,7 +307,6 @@ def finalize_director_led(
         # A missing ledger must not prevent a terminal mathematical report.
         pass
 
-    report = publish_results(ws, report)
     if defer_delivery and delivery_pause(root):
         report["artifact_refs"]["publication_checkpoint"] = work_ref(
             root, "state/delivery_pause.json"

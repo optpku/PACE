@@ -18,8 +18,9 @@ from pace.contracts.proof.binding import (
     load_active_target,
     resolve_verification_binding,
 )
+from pace.orchestrator.recovery import RecoveryError
 from pace.orchestrator.writing.tasks import writing_artifacts
-from pace.pipeline_types import PipelineResult
+from pace.pipeline_types import PipelineResult, RecoveryRequest
 from pace.reporting.terminal_report import (
     FinalReportEnvelope,
     FinalReportEnvelopeError,
@@ -34,9 +35,6 @@ _FINAL_PROOF_ARTIFACT_FIELDS = {
     "kernel",
     "source_authority",
 }
-
-
-from pace.orchestrator.recovery import RecoveryError, RecoveryRequest
 
 
 def load_director_checkpoint(workspace: RunWorkspace) -> dict[str, Any]:

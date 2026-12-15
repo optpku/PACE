@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+from pace.artifacts.workspace import RunWorkspace
 from pace.model_defaults import default_resource_variant
 
 MAX_PROOF_STATES = 16
@@ -66,6 +68,15 @@ class PipelineConfig:
             str(self.web_search_reasoning_effort or "").strip()
             or str(self.reasoning_effort or "").strip(),
         )
+
+
+@dataclass(frozen=True)
+class RecoveryRequest:
+    """One exact committed continuation; recovery never chooses a new action."""
+
+    workspace: RunWorkspace
+    checkpoint: dict[str, Any]
+    continuation_action: str
 
 
 @dataclass(frozen=True)

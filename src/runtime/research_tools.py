@@ -12,7 +12,8 @@ from pace.artifacts.workspace import (
     _write_json_atomic, _write_text_atomic, path_has_symlink_component, work_ref,
 )
 from pace.contracts.research.memory import binding, check_binding, digest, read_json
-from pace.runtime.prompts import standard_workflow
+from pace.runtime import research_graph
+from pace.runtime.prompts import load_prompt_template, standard_workflow
 from pace.runtime.sessions import budget_exhausted
 
 AUTHORS = frozenset({"RESEARCH", "COUNTEREXAMPLE_EXPLORER",
@@ -41,9 +42,31 @@ def _spec(name, help_text, field, length):
     }}
 
 
+SHARE_TOOL = {"type": "function", "function": {
+    "name": research_graph.SHARE,
+    "description": "Publish a method (give premises), finding, question, objection or reply. Shared immediately. No proof authority.",
+    "parameters": {
+        "type": "object", "additionalProperties": False, "required": ["about", "text"],
+        "properties": {
+            "about": {"type": "string", "description": "target, claim ID, or method ID for a finding"},
+            "text": {"type": "string", "maxLength": 1800, "description": "Concrete inference from all inputs or precise finding"},
+            "premises": {"type": "array", "maxItems": 12, "items": {"anyOf": [
+                {"type": "string"}, {"type": "object", "required": ["statement"], "additionalProperties": False,
+                                     "properties": {"statement": {"type": "string", "maxLength": 1800}}},
+            ]}},
+            "evidence": {"type": "string", "maxLength": 2400},
+            "reply_to": {"type": "string", "description": "Finding ID on this same subject"},
+            "statement": {"type": "string", "maxLength": 1800, "description": "Related new claim, for findings only"},
+            "challenge": {"type": "boolean", "description": "Flag the subject for reconsideration"},
+        },
+    },
+}}
+
+
 def configure(view, llm, record, deadline=None):
     """The host binds scope and endpoint. Neither can be supplied by a model."""
     view.review_llm = llm
+    view.graph_call = record.get("call_id", "")
     view.review_round = record.get("round_index", 0)
     view.review_deadline = deadline
     view.theorem_url = ""
@@ -53,9 +76,22 @@ def configure(view, llm, record, deadline=None):
     specs, guidance = [], ""
     if view.can_search_memory:
         guidance = DEFINITION_GUIDE if view.role in AUTHORS | {"PLANNER"} else ""
+    if research_graph.graph_enabled(view):
+        guidance += "\n" + load_prompt_template("director/shared_research.md", workdir=view.root)
+        if view.role in research_graph.WRITERS:
+            specs.append(SHARE_TOOL)
+            if record.get("obligation_ids"):
+                guidance += " Assigned graph focus: " + ", ".join(record["obligation_ids"]) + "."
+            guidance += (
+                ' Publish useful intermediate results while working. For a method use share_research('
+                'about="target",text="how the premises jointly imply this claim",'
+                'premises=[{"statement":"exact new premise"}]) or reuse existing claim IDs. '
+                'For findings omit premises. Give evidence, challenge=true for objections, or reply_to '
+                'for a response. Keep unpublished files private. Deliver the full argument separately.'
+            )
     if (view.role in AUTHORS and view.review_round > 0
             and (view.root / work_ref(view.root, "input/target_contract.json")).is_file()):
-        specs.extend(_spec(name, text + " Submit a complete, self-contained statement and argument. "
+        specs.extend(_spec(name, text + " Submit a short mathematical title, self-contained statement and argument with explicit hypotheses. "
                            "Independent feedback only. Repair and resubmit the full argument if needed.",
                            "manuscript", 80000) for name, text in CHECKS.items())
         specs.append(_spec(FEEDBACK, "Recover a previous review in this round by review_id.", "review_id", 64))
@@ -109,9 +145,11 @@ def _feedback(root, path, review_id):
             "verdict": record["verdict"]}
 
 
-def execute(view, name, args):
+def execute(view, name, args, *, operation_id=""):
     if name not in getattr(view, "research_names", ()):
         raise ValueError("tool unavailable in this role")
+    if name == research_graph.SHARE:
+        return research_graph.publish(view, args, operation_id)
     field, limit = (("query", 1200) if name == THEOREMS else ("review_id", 64)
                     if name == FEEDBACK else ("manuscript", 80000))
     if (not isinstance(args, dict) or set(args) != {field} or not isinstance(args[field], str)
@@ -149,6 +187,8 @@ def execute(view, name, args):
         if remaining <= 0:
             raise ValueError("author deadline reached")
         llm = copy(llm)
+        if hasattr(llm, "role_timeout_seconds"):
+            llm.role_timeout_seconds = min(llm.role_timeout_seconds or llm.timeout_seconds or remaining, remaining)
         llm.timeout_seconds = min(llm.timeout_seconds or remaining, remaining)
     draft = path.with_suffix(".md")
     if draft.exists() and draft.read_text(encoding="utf-8") != body:

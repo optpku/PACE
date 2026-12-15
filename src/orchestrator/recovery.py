@@ -3,27 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from pace.artifacts.workspace import RunWorkspace
-from pace.pipeline_types import PipelineResult
+from pace.pipeline_types import PipelineResult, RecoveryRequest
 
 
 class RecoveryError(RuntimeError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
-
-
-@dataclass(frozen=True)
-class RecoveryRequest:
-    """One exact committed continuation; recovery never chooses a new action."""
-
-    workspace: RunWorkspace
-    checkpoint: dict[str, Any]
-    continuation_action: str
 
 
 def resume_existing_run(

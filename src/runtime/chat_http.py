@@ -120,6 +120,14 @@ class HTTPAttempt:
         self.remaining()
 
     def run(self, request, key):
+        from pace.runtime.chat_admission import request_slot
+
+        self.phase = 'wait_capacity'
+        with request_slot(request.full_url, key, remaining=self.remaining):
+            self.phase = 'connect'
+            return self._run(request, key)
+
+    def _run(self, request, key):
         opener = urllib.request.build_opener(_HTTPHandler(self), _HTTPSHandler(self))
         try:
             response = opener.open(request, timeout=self.remaining())
@@ -145,10 +153,18 @@ class HTTPAttempt:
 
 
 class HTTPAttemptError(RuntimeError):
-    def __init__(self, message: str, transient: bool, body: str = ''):
+    def __init__(
+        self,
+        message: str,
+        transient: bool,
+        body: str = '',
+        *,
+        retry_reason: str = '',
+    ):
         super().__init__(message)
         self.transient = transient
         self.body = body
+        self.retry_reason = retry_reason
 
 
 def network_failure(exc) -> tuple[str, bool]:

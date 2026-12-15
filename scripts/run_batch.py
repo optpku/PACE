@@ -775,7 +775,6 @@ def _subprocess_environment(
             PACE_API_BASE_URL=str(credentials["base_url"]), PACE_API_KEY=str(credentials["api_key"]),
             CODEX_CLI_PATH=real_codex, PACE_COMPACT_CODEX_PATH=real_codex,
             NL_PROOF_CLI_MAX_RETRIES=str(pipeline["transport_max_retries"]),
-            PACE_RESPONSES_MAX_RETRIES=str(pipeline["transport_max_retries"]),
         )
         return environment
     environment["CODEX_CLI_PATH"] = str(RUN_ROOT / "codex_wrapper.sh")

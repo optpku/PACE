@@ -38,7 +38,7 @@ from pace.contracts.research.director_protocol import (
 )
 from pace.contracts.research.progress import author_progress
 from pace.runtime.json_values import load_model_json, unwrap_json_response
-from pace.runtime.prompts import render_prompt_template
+from pace.runtime.prompts import render_prompt_template, shared_research
 from pace.runtime.semantic import (
     ArtifactCallHandle,
     begin_artifact_call,
@@ -83,10 +83,11 @@ def build_default_specialist_handlers(
 ) -> dict[str, Callable[..., dict[str, Any]]]:
     from pace.agents.rci.assignment import build_rci_handler
 
-    handlers = {
+    excluded = {"rci", "planner"} if shared_research(workdir) else {"rci"}
+    handlers: dict[str, Callable[..., dict[str, Any]]] = {
         agent: partial(run_specialist, agent_id=agent, workdir=workdir,
                        llm=survey_llm if agent == "survey" else llm)
-        for agent in DISPATCHABLE_AGENT_IDS if agent != "rci"
+        for agent in DISPATCHABLE_AGENT_IDS if agent not in excluded
     }
     handlers["rci"] = build_rci_handler(llm=llm, workdir=workdir)
     return handlers
@@ -129,6 +130,8 @@ def run_specialist(
 
     normalized_agent = str(agent_id or "").strip()
     try:
+        if normalized_agent == "planner" and shared_research(workdir):
+            raise ValueError("The Director plans this turn directly")
         spec = specialist_spec(normalized_agent)
     except ValueError as exc:
         return SpecialistAdapterResult(

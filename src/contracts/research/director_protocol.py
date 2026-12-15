@@ -162,16 +162,20 @@ class DirectorProtocolError(ValueError):
 def director_decision_schema(
     *, survey_calls_remaining: int = MAX_SURVEY_CALLS, memory_enabled: bool = False,
     standard: bool = False, scope_aware: bool = False,
+    direct_proof: bool = False, shared_graph: bool = False, refill: bool = False,
     max_parallel_agents: int = 2,
 ) -> dict[str, Any]:
     """Describe scheduling fields; input paths are reading suggestions."""
 
+    specialists = DISPATCHABLE_AGENT_IDS - ({"planner"} if shared_graph else set())
+    if refill:
+        specialists = {"research", "rci"}
     task_fields = {
         "action": {**STRING, "enum": ["DISPATCH"]},
         "agent_id": {
             **STRING,
             "enum": sorted(
-                DISPATCHABLE_AGENT_IDS
+                specialists
                 - ({"survey"} if survey_calls_remaining < (1 if scope_aware else 2) else set())
             ),
         },
@@ -200,7 +204,7 @@ def director_decision_schema(
                 "enum": [
                     "",
                     *sorted(
-                        DISPATCHABLE_AGENT_IDS
+                        specialists
                         - ({"survey"} if survey_calls_remaining == 0 else set())
                     ),
                 ],
@@ -241,6 +245,13 @@ def director_decision_schema(
                 "Omit ordinary CONTINUE. For Planner choose INITIAL_PLAN, REVISE_ROUTE or REWRITE_ROUTE. "
                 "Before the final budget boundary Prover needs COMPLETE_TARGET or REASSESS with evidence."
             )
+            if direct_proof:
+                kinds.append("DIRECT_PROOF")
+                fields["next_step_kind"]["description"] = (
+                    "Omit ordinary CONTINUE. Planner chooses INITIAL_PLAN, REVISE_ROUTE or REWRITE_ROUTE. "
+                    "Prover may try DIRECT_PROOF from the statement alone, or use COMPLETE_TARGET "
+                    "or REASSESS with evidence."
+                )
             fields["branch_id"] = {**STRING, "description": "Omit when the selected obligations determine the branch."}
             fields["change_refs"] = {**STRING_LIST, "description": "Changed evidence; already included in task inputs."}
         if standard:
@@ -250,6 +261,12 @@ def director_decision_schema(
                 "type": "array", "items": use,
                 "description": "Optional independent checks on the assigned original. List each requested obligation and its exact premises. An empty premise list means a self-contained argument. Omit premise_refs if the premises need identification.",
             }
+        if shared_graph:
+            purpose = fields["next_step_kind"]
+            purpose["enum"] = [k for k in purpose["enum"] if k not in ROUTE_UPDATES | {"INITIAL_PLAN"}]
+            if refill:
+                purpose["enum"] = [k for k in purpose["enum"] if k not in {"DIRECT_PROOF", "COMPLETE_TARGET"}]
+            purpose["description"] = "Omit ordinary CONTINUE. Commission a specific mathematical step."
         schema["properties"].update(fields)
         companion_fields = schema["properties"]["parallel_tasks"]["items"]["properties"]
         companion_fields.update(fields)
@@ -369,7 +386,7 @@ def parse_director_decision(
                 raise exc.for_companion(index) from exc
             errors.append(exc.for_companion(index))
             continue
-        if errors is not None:
+        if errors is not None and task_errors:
             errors.extend(exc.for_companion(index) for exc in task_errors)
         tasks.append(parsed)
 
@@ -462,9 +479,11 @@ def _decision_errors(decision: DirectorDecision, *, max_parallel_agents: int | N
                     "LOCAL_REVIEW commissions an RCI original for standalone verification.",
                     field="next_step_kind", related_fields=("agent_id",),
                 )
-        elif decision.next_step_kind == "COMPLETE_TARGET":
+        elif decision.next_step_kind in {"COMPLETE_TARGET", "DIRECT_PROOF"}:
             if decision.agent_id != "prover":
-                yield DirectorProtocolError("COMPLETE_TARGET requires Prover.", field="next_step_kind")
+                yield DirectorProtocolError(f"{decision.next_step_kind} requires Prover.", field="next_step_kind")
+            elif decision.next_step_kind == "DIRECT_PROOF" and decision.obligation_ids != ("target",):
+                yield DirectorProtocolError("A direct proof addresses the original target.", field="obligation_ids")
         elif decision.next_step_kind not in NEXT_STEP_KINDS | ROUTE_UPDATES:
             yield DirectorProtocolError(
                 "unsupported next_step_kind", field="next_step_kind"
@@ -594,9 +613,21 @@ def director_obligation_errors(
     task: DirectorDecision,
     obligation_versions: Mapping[str, str],
     obligation_branches: Mapping[str, str],
+    *, root=None,
 ):
     """Bind all commissioned obligations to the task's branch."""
-    unknown = sorted(set(task.obligation_ids) - obligation_versions.keys())
+    extra = {}
+    if root is not None:
+        from pace.runtime.prompts import shared_research
+        from pace.runtime.research_graph import new_claim_branches
+
+        if task.agent_id == "planner" and shared_research(root):
+            yield DirectorProtocolError("Propose a method directly and assign the mathematical work.", field="agent_id")
+            return
+        extra = new_claim_branches(root, task.obligation_ids, obligation_versions)
+        if extra:
+            obligation_branches = {**obligation_branches, **extra}
+    unknown = sorted(set(task.obligation_ids) - obligation_versions.keys() - extra.keys())
     if unknown:
         yield DirectorProtocolError(
             "Use registered obligations. Unknown: " + ", ".join(unknown),

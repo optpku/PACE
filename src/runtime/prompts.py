@@ -34,6 +34,30 @@ def standard_research(workdir: Path) -> bool:
             and standard_workflow(workdir))
 
 
+_SHARED_GUIDE = "prompts/director/shared_research.md"
+
+
+def shared_research_snapshot(workdir: Path) -> bool:
+    """Choose roles from the owning turn even before its execution policy is written."""
+    folder = prompt_root(workdir).parent
+    path = folder / "manifest.json"
+    if not path.is_file():
+        return False
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if not _standard_manifest(manifest) or _SHARED_GUIDE not in manifest.get("files", []):
+        return False
+    if not (folder / _SHARED_GUIDE).is_file():
+        raise ValueError(f"resource snapshot is incomplete: {_SHARED_GUIDE}")
+    return True
+
+
+def shared_research(workdir: Path) -> bool:
+    """Only research tasks in a graph-enabled turn can use its tools."""
+    policy = Path(workdir) / work_ref(workdir, "state/research_execution_policy.json")
+    return (policy.is_file() and json.loads(policy.read_text())["mode"] == "research"
+            and shared_research_snapshot(workdir))
+
+
 def rci_local_handoff_template(workdir: Path) -> str | None:
     """Earlier turns keep the RCI input and delivery contract in their snapshot."""
     ref = "rci/shared/local_handoff.md"
@@ -96,8 +120,8 @@ def _installed_resource_files() -> list[Path] | None:
     """Use the owning wheel's RECORD, even when a checkout is on sys.path."""
     location = _PACKAGED_RESOURCES.parent.parent
     for dist in Distribution.discover(name="pace-proof-agent", path=[str(location)]):
-        if Path(dist.locate_file("pace/resources")).resolve() == _PACKAGED_RESOURCES:
-            files = [Path(dist.locate_file(item)) for item in dist.files or ()
+        if Path(str(dist.locate_file("pace/resources"))).resolve() == _PACKAGED_RESOURCES:
+            files = [Path(str(dist.locate_file(item))) for item in dist.files or ()
                      if item.parts[:2] == ("pace", "resources")]
             if files:
                 return files
@@ -157,6 +181,9 @@ def materialize_run_resources(
                 }:
                     continue
                 relative = path.relative_to(source)
+                if (resource_variant == "standard" and source == _PACKAGED_RESOURCES / "prompts"
+                        and relative.parts[0] == "planner"):
+                    continue
                 if source == _PACKAGED_RESOURCES / "prompts" and path.name.endswith(
                     (".standard.md", ".weak.md")
                 ):
@@ -197,7 +224,6 @@ def validate_resource_snapshot(destination: Path, *, resource_variant: str) -> N
         "prompts/orientation/extraction.md",
         "prompts/orientation/assessment.md",
         "prompts/director/role.md",
-        "prompts/director/calling/planner.md",
         "prompts/kernel/role.md",
         "prompts/kernel/receipt_correction.md",
         "prompts/kernel/publication.md",
@@ -207,10 +233,21 @@ def validate_resource_snapshot(destination: Path, *, resource_variant: str) -> N
     standard = _standard_manifest(manifest)
     if manifest.get("research_handoff") != ("decision/v5" if standard else None):
         raise ValueError("unsupported resource snapshot protocol; use this run's original PACE version")
+    files = manifest.get("files")
+    if not isinstance(files, list) or not all(isinstance(ref, str) for ref in files):
+        raise ValueError("invalid resource snapshot file list")
+    if standard and _SHARED_GUIDE in files:
+        required.update({"prompts/director/catalog.md", "prompts/director/dispatch.md"})
+        if "prompts/director/calling/planner.md" in files:
+            raise ValueError("conflicting Director protocols in resource snapshot")
+    else:
+        required.add("prompts/director/calling/planner.md")
+        if standard:
+            required.add("prompts/planner/relations.md")
     if standard:
         required.update({
             "prompts/director/candidate_scope.md", "prompts/auditor/research.md",
-            "prompts/kernel/research.md", "prompts/planner/relations.md",
+            "prompts/kernel/research.md",
             "prompts/prover/task.md", "prompts/reporter/decision_role.md",
         })
     required.update(
@@ -222,8 +259,7 @@ def validate_resource_snapshot(destination: Path, *, resource_variant: str) -> N
     )
     if (
         manifest.get("resource_variant") != resource_variant
-        or not isinstance(manifest.get("files"), list)
-        or not required.issubset(manifest["files"])
+        or not required.issubset(files)
     ):
         raise ValueError("resource snapshot manifest differs from the saved policy")
     for ref in manifest["files"]:

@@ -39,8 +39,8 @@ are proved counterexamples, impossibility results and precise route limitations.
 Explain exactly which statement a negative result refutes. Failure to prove a
 claim is not a refutation.
 
-Use ordinary Markdown links relative to the draft file for local supporting
-files, and use only external URLs present in your inputs. Your manuscript will
+Put local supporting links only in the final `## Internal sources` section, relative
+to the draft file. Use only external URLs present in your inputs. Your manuscript will
 be independently checked before publication. Do not write verification verdicts
 or edit `results/`, shared state, another task's drafts or previously published
 findings. Each replacement has a new fixed work manuscript and independent

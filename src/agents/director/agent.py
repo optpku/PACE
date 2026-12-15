@@ -34,6 +34,7 @@ from pace.contracts.research.director_protocol import (
 from pace.contracts.research.memory import digest
 from pace.runtime.prompts import (
     load_prompt_template,
+    prompt_root,
     render_prompt_template,
     skill_index_ref,
 )
@@ -115,6 +116,7 @@ def run_global_director(
     proof_states_remaining: int | None = None,
     research_rounds_remaining: int | None = None,
     max_parallel_agents: int = 2,
+    refill: bool = False,
     call_name: str = "global_research_director",
     semantic_call_fn: Callable[..., SemanticCallResult] = semantic_call,
     host_metadata: Mapping[str, Any] | None = None,
@@ -131,6 +133,10 @@ def run_global_director(
         from pace.agents.director.context import director_decision_inputs
 
         decision_inputs = director_decision_inputs(Path(workdir), input_refs)
+    from pace.runtime.prompts import scope_aware_dispatch, shared_research, standard_research
+
+    collaborative = shared_research(workdir)
+    rolling = refill and collaborative
     memory_enabled = decision_inputs["memory_enabled"]
     index_ref = skill_index_ref(workdir)
     refs = _unique_strings(
@@ -148,7 +154,7 @@ def run_global_director(
         )
     )
 
-    if decision_inputs.get("accepted_candidate_ref"):
+    if not rolling and decision_inputs.get("accepted_candidate_ref"):
         final_prompt += render_prompt_template(
             "director/candidate_scope.md", workdir=workdir,
             candidate_ref=decision_inputs["accepted_candidate_ref"],
@@ -165,13 +171,19 @@ def run_global_director(
             "director/memory_task.md", workdir=workdir, brief=decision_inputs["brief"]
         )
 
-    final_prompt += (
-        "\nHost retrieval policy for Survey: enabled. The offline restriction applies "
-        "to this Director call. Ask Survey to acquire missing primary sources needed "
-        "for the task, respecting any source limits in the user's request.\n"
-        if survey_retrieval_enabled
-        else "\nHost retrieval policy for Survey: disabled. Assign local source review.\n"
-    )
+    if rolling:
+        final_prompt += (
+            "\nThis is a refill decision. Choose independent Research or RCI, or STOP with "
+            "NO_ACTIONABLE_TASK to wait for the outstanding results.\n"
+        )
+    else:
+        final_prompt += (
+            "\nHost retrieval policy for Survey: enabled. The offline restriction applies "
+            "to this Director call. Ask Survey to acquire missing primary sources needed "
+            "for the task, respecting any source limits in the user's request.\n"
+            if survey_retrieval_enabled
+            else "\nHost retrieval policy for Survey: disabled. Assign local source review.\n"
+        )
     final_prompt += (
         f"\nHost concurrency limit: {max_parallel_agents} specialist tasks in this run, "
         f"including the primary task and at most {max_parallel_agents - 1} companions. "
@@ -188,9 +200,10 @@ def run_global_director(
             workdir=workdir,
             latest_survey=decision_inputs["latest_survey"],
         )
-    final_prompt += render_prompt_template(
-        "director/survey_budget.md", workdir=workdir, remaining=survey_remaining
-    )
+    if not rolling:
+        final_prompt += render_prompt_template(
+            "director/survey_budget.md", workdir=workdir, remaining=survey_remaining
+        )
     rounds = (
         "no separate cap"
         if research_rounds_remaining is None
@@ -212,8 +225,6 @@ def run_global_director(
     if max_parallel_agents > 1:
         final_prompt += PARALLEL_SCHEDULING_GUIDANCE
 
-    from pace.runtime.prompts import scope_aware_dispatch, standard_research
-
     standard = standard_research(workdir)
     scoped = memory_enabled and scope_aware_dispatch(workdir)
     open_nodes = decision_inputs.get("open_obligations", {})
@@ -230,14 +241,20 @@ def run_global_director(
             "The Prover must include the derivation for the final Kernel to check. Commission "
             "a local review when a route decision, separate publication or independent use needs it.\n"
         )
-    schema = director_decision_schema(
-        max_parallel_agents=max_parallel_agents,
-        survey_calls_remaining=survey_remaining, memory_enabled=memory_enabled, standard=standard, scope_aware=scoped,
-    )
     previous = decision_inputs.get("previous_whole_review", {})
     incumbent = decision_inputs.get("accepted_candidate_ref")
     review_ref = previous.get("ref") or incumbent
     at_limit = proof_states_remaining == 0 or research_rounds_remaining in (0, 1)
+    # A new turn advertises this option in its frozen resources. Preserve the
+    # schema and prompt digest of older calls, including pending corrections.
+    direct_proof = (not rolling and scoped and not review_ref and not at_limit
+                    and (prompt_root(workdir) / "director/direct_proof.md").is_file())
+    schema = director_decision_schema(
+        max_parallel_agents=max_parallel_agents, direct_proof=direct_proof, shared_graph=collaborative, refill=rolling,
+        survey_calls_remaining=survey_remaining, memory_enabled=memory_enabled, standard=standard, scope_aware=scoped,
+    )
+    if direct_proof:
+        final_prompt += load_prompt_template("director/direct_proof.md", workdir=workdir)
     needs_new_assembly = needs_assembly(decision_inputs)
     final_assembly = at_limit and needs_new_assembly
     reserve_for_assembly = needs_new_assembly and decision_inputs.get("has_math_handoff", False)
@@ -253,7 +270,7 @@ def run_global_director(
             "\nKeep the last research round for Prover to assemble new mathematical material "
             "or repair a reviewed candidate. If no useful answer can be assembled, explain why in STOP.\n"
         )
-    needs_scope_question = standard and not final_assembly and (bool(review_ref) or scoped)
+    needs_scope_question = standard and not rolling and not final_assembly and (bool(review_ref) or scoped)
     if scoped and needs_scope_question:
         final_prompt += render_prompt_template(
             "director/interim_assembly.md", workdir=workdir,
@@ -275,13 +292,13 @@ def run_global_director(
         evidence = [ref for ref in task.change_refs if not application_source_error(ref, commissioned=True)]
         if not review_ref:
             return bool(evidence)
-        owner = Path(previous["ref"]).parent.parent if previous else Path(incumbent).parent
+        owner = Path(previous["ref"]).parent.parent if previous else Path(review_ref).parent
         earlier = json.loads((Path(workdir) / owner / "director_decision.json").read_text())
         old_inputs = set((*earlier.get("input_refs", ()), *earlier.get("change_refs", ())))
         # The previous candidate and its audit document the existing judgment.
         return any(ref not in old_inputs and not Path(ref).is_relative_to(owner) for ref in evidence)
 
-    branch_routes = decision_inputs.get("routes")
+    branch_routes = None if collaborative else decision_inputs.get("routes")
     if branch_routes is not None:
         final_prompt += "\nPlanner routes by branch: " + json.dumps(branch_routes, ensure_ascii=False) + "\n"
 
@@ -320,7 +337,7 @@ def run_global_director(
                 for index, task in enumerate(tasks)
                 if task.action.value == "DISPATCH" and task.agent_id == "survey"
             ]
-            if scoped and decision.agent_id == "prover" and any(t.agent_id == "prover" for t in decision.parallel_tasks):
+            if scoped and sum(t.agent_id == "prover" for t in tasks) > 1:
                 issues.append(DirectorProtocolError(
                     "Combine whole-target coverage in one Prover ticket. An independent local proof can be a companion.",
                     field="parallel_tasks", related_fields=("prompt_brief", "input_refs", "change_refs", "rationale"),
@@ -351,6 +368,8 @@ def run_global_director(
                 for i, task in enumerate(tasks):
                     if task.agent_id != "prover":
                         continue
+                    if direct_proof and task.next_step_kind == "DIRECT_PROOF" and task.rationale.strip():
+                        continue
                     purposes = {"REASSESS", "COMPLETE_TARGET"} if scoped else {"REASSESS"}
                     if (task.next_step_kind in purposes and task.change_refs and task.rationale.strip()
                             and (not scoped or "target" in task.obligation_ids) and supports_interim_review(task)):
@@ -359,13 +378,18 @@ def run_global_director(
                     # With no remaining work, a corrected single dispatch may return the
                     # existing candidate through STOP. Preserve an independent companion.
                     end_fields = ("action", "stop_reason") if at_limit and incumbent and not decision.parallel_tasks else ()
+                    guidance = (
+                        "For interim Prover assign target. Use COMPLETE_TARGET for a supported complete answer "
+                        "or REASSESS for a new cross-route coverage decision. Cite the decisive evidence in change_refs. "
+                        "Name the literal requirement and affected scope in rationale; after a prior review, cite what changed. "
+                        "For a known gap dispatch the next local inference or route revision."
+                        if scoped else "Another whole proof needs a new whole-target scope question in rationale, "
+                        "REASSESS and its evidence in change_refs. For a local addition dispatch Research."
+                    )
+                    if direct_proof:
+                        guidance += " A first DIRECT_PROOF from the statement needs a rationale and no change_refs."
                     issues.append(DirectorProtocolError(
-                        ("For interim Prover assign target. Use COMPLETE_TARGET for a supported complete answer "
-                         "or REASSESS for a new cross-route coverage decision. Cite the decisive evidence in change_refs. "
-                         "Name the literal requirement and affected scope in rationale; after a prior review, cite what changed. "
-                         "For a known gap dispatch the next local inference or route revision."
-                         if scoped else "Another whole proof needs a new whole-target scope question in rationale, "
-                         "REASSESS and its evidence in change_refs. For a local addition dispatch Research."),
+                        guidance,
                         field=prefix + "agent_id",
                         related_fields=tuple(prefix + key for key in (
                             "next_step_kind", "change_refs", "rationale", "input_refs", "archive_refs",
@@ -416,7 +440,7 @@ def run_global_director(
                                 )
                             )
                     scope_errors = tuple(director_obligation_errors(
-                        task, decision_inputs["obligation_versions"], obligation_branches,
+                        task, decision_inputs["obligation_versions"], obligation_branches, root=workdir,
                     ))
                     if scope_errors:
                         issues.extend(error.for_companion(index - 1) if index else error for error in scope_errors)
@@ -503,6 +527,9 @@ def run_global_director(
         ids = task.get("obligation_ids", [])
         branch = task.get("branch_id")
         owners = obligation_branches if scoped else open_nodes
+        if collaborative and ids:
+            from pace.runtime.research_graph import new_claim_branches
+            owners = {**owners, **new_claim_branches(workdir, ids, decision_inputs["obligation_versions"])}
         if not branch and all(i in owners for i in ids):
             branches = {owners[i] for i in ids} if ids else set(open_nodes.values())
             if len(branches) == 1:

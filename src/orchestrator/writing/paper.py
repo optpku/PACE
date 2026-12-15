@@ -10,7 +10,7 @@ from typing import Any
 from pace.agents import paper_writer
 from pace.agents.prompt_composer import PromptAssembly, compose_prompt
 from pace.artifacts.events import publish_progress
-from pace.artifacts.results import relocate_links
+from pace.artifacts.results import FINDINGS_ARCHIVE_REF, FINDINGS_CATALOG_REF, relocate_links
 from pace.artifacts.workspace import (
     _write_json_atomic,
     _write_text_atomic,
@@ -240,7 +240,8 @@ class TheoryPaperWriter:
             *required,
             "memory/README.md",
             "results/findings/README.md",
-            "results/findings/archive.md",
+            FINDINGS_CATALOG_REF,
+            FINDINGS_ARCHIVE_REF,
             "results/research_report.md",
             work_ref(self.workdir, "input/problem.md"),
             work_ref(self.workdir, "input/request.md"),

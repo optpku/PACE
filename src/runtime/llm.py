@@ -226,6 +226,8 @@ class CodexCallError(RuntimeError):
 
 
 class LLM(Protocol):
+    profile: bool
+
     def complete_unstructured_result(
         self,
         prompt: str,
@@ -255,6 +257,7 @@ class CodexLLM:
     timeout_seconds: int | None = None
     max_retries: int = MAX_TRANSPORT_RETRIES
     responses_base_url: str = field(default="", kw_only=True)
+    profile: bool = field(default=False, kw_only=True)
 
     def complete_unstructured_result(
         self,
@@ -399,7 +402,7 @@ class CodexLLM:
 
         agent_home = Path(record["agent_home"]) if record["agent_home"] else None
         director = agent_home is not None and role.upper() == DIRECTOR_ROLE
-        recovering_director = director and recover_director_session(resolved, agent_home)
+        recovering_director = director and agent_home is not None and recover_director_session(resolved, agent_home)
         input_refs = tuple(ledger_context.get("input_refs", ()))
         archive_refs = tuple(ledger_context.get("archive_refs", ()))
         if isolated_role:
@@ -454,14 +457,15 @@ class CodexLLM:
             "do not install packages or change environments without task authorization.\n"
         )
         # Reviewers and blind probes never receive the author bridge.
+        research_view = None
         research_specs = []
         if not isolated_role:
-            from pace.runtime.chat_api import MEMORY_TOOL, WorkspaceTools
+            from pace.runtime.chat_api import WorkspaceTools, memory_tool
             from pace.runtime.research_tools import configure
             research_view = WorkspaceTools(resolved, ledger_context, web_search=self.web_search)
             research_specs, guidance = configure(research_view, self, record)
-            if research_view.can_search_memory:
-                research_specs.append(MEMORY_TOOL)
+            if memory_spec := memory_tool(research_view):
+                research_specs.append(memory_spec)
             if research_specs:
                 instruction += "\nUse the pace_math tools for " + ", ".join(
                     s["function"]["name"] for s in research_specs
@@ -572,7 +576,7 @@ class CodexLLM:
             try:
                 protection.check(attempt_dir)
                 protection.arm()
-                if research_specs:
+                if research_view is not None and research_specs:
                     from pace.runtime.research_bridge import bridge
                     research_view.review_deadline = deadline
                     cmd[-1:-1] = attempt_resources.enter_context(bridge(research_view, research_specs))
@@ -629,7 +633,7 @@ class CodexLLM:
                             ) as isolated_env:
                                 remaining = None if deadline is None else deadline - time.monotonic()
                                 budget_limited = remaining is not None and (timeout is None or remaining <= timeout)
-                                if budget_limited and remaining <= 0:
+                                if remaining is not None and remaining <= 0:
                                     raise subprocess.TimeoutExpired(cmd, 0)
                                 launch, launch_env = (view.command(cmd, isolated_env, home=config_home)
                                                       if view else (cmd, isolated_env))
@@ -828,7 +832,7 @@ class CodexLLM:
                 attempt_index=attempt,
             )
             restart_director = False
-            if director and isinstance(result, TransportFailure) and result.error_code == "context_overflow":
+            if director and agent_home is not None and isinstance(result, TransportFailure) and result.error_code == "context_overflow":
                 archive_director_session(agent_home)
                 restart_director = (
                     bool(thread_id)
@@ -994,7 +998,7 @@ def recover_pending_completion(
         if response.is_file() and response.read_text().strip() != output:
             return None
         result = decide_transport_outcome(
-            completed=subprocess.CompletedProcess([], None, stdout=text, stderr=""),
+            completed=_RecoveredProcess(),
             timeline=timeline,
             current_output_text=output,
             current_output_source="stdout.jsonl:agent_message",
@@ -1199,6 +1203,10 @@ def build_llm(
         )
         if not 0 <= max_retries <= 20:
             raise ValueError("PACE_RESPONSES_MAX_RETRIES must be between 0 and 20")
+        role_timeout_setting = os.environ.get("PACE_RESPONSES_ROLE_TIMEOUT_SECONDS", "").strip()
+        role_timeout = int(role_timeout_setting) if role_timeout_setting else None
+        if role_timeout is not None and role_timeout <= 0:
+            raise ValueError("PACE_RESPONSES_ROLE_TIMEOUT_SECONDS must be a positive integer")
         return ResponsesLLM(
             model=model,
             reasoning_effort=reasoning_effort,
@@ -1206,6 +1214,7 @@ def build_llm(
             timeout_seconds=timeout_seconds,
             base_url=base_url,
             max_retries=max_retries,
+            role_timeout_seconds=role_timeout,
         )
     if provider in {"newapi", "llmmelon"} and not (
         os.getenv("NL_PROOF_CODEX_AUTH_MODE") == "api_key"
@@ -1286,9 +1295,17 @@ def reduce_codex_event_timeline(text: str) -> CodexEventTimeline:
     )
 
 
+@dataclass(frozen=True)
+class _RecoveredProcess:
+    """An interrupted Host can recover terminal output, but not the process exit code."""
+
+    returncode: None = None
+    stderr: str = ""
+
+
 def decide_transport_outcome(
     *,
-    completed: subprocess.CompletedProcess[str],
+    completed: subprocess.CompletedProcess[str] | _RecoveredProcess,
     timeline: CodexEventTimeline,
     current_output_text: str,
     current_output_source: str,
@@ -1430,9 +1447,9 @@ def decide_transport_outcome(
                 parsed, pointers = decode_structured_fields(parsed, output_schema)
             schema_errors = validate_json_instance(parsed, output_schema)
             error_code = "output_instance_schema_invalid"
+            normalized = artifact_dir / "response.normalized.json"
             if not schema_errors and (escape_positions or pointers):
                 output = json.dumps(parsed, ensure_ascii=False)
-                normalized = artifact_dir / "response.normalized.json"
                 _write_text_atomic(normalized, output + "\n")
                 if pointers:
                     terminal_authority["decoded_json_fields"] = pointers
@@ -1853,7 +1870,7 @@ def classify_model_error(
 
 def _classify_transport_failure(
     *,
-    completed: subprocess.CompletedProcess[str],
+    completed: subprocess.CompletedProcess[str] | _RecoveredProcess,
     events: CodexEventTimeline,
 ) -> tuple[str, str, bool]:
     terminal_code, terminal_message = (

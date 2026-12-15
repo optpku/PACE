@@ -117,12 +117,19 @@ The provider determines where retries happen. Counts exclude the initial request
 
 | Connection | Automatic recovery | Controls |
 |---|---|---|
-| Direct streaming (`responses`) | Up to 8 retries by default for one request. Transient network errors and HTTP 408, 429, 500, 502, 503 and 504 qualify. | `PACE_RESPONSES_MAX_RETRIES` accepts 0–20. All attempts share the role deadline. |
+| Direct streaming (`responses`) | Up to 12 retries by default for one request. Transient network errors and HTTP 408, 429, 500, 502, 503 and 504 qualify. | `PACE_RESPONSES_MAX_RETRIES` accepts 0–20. All attempts share the request and role deadlines. |
 | Codex CLI (including `codex-responses`) | PACE configures Codex for 8 request retries and 20 stream retries. If the CLI returns a retryable failure, PACE allows up to 2 additional CLI attempts. | `NL_PROOF_CLI_MAX_RETRIES` can lower the outer limit to 1 or 0. Changing it leaves native CLI recovery in place. |
 
 PACE uses exponential backoff with jitter for direct retries and outer CLI retries, starting around 5 seconds and capped at 60 seconds. Separate retry limits apply at different layers. Setting one to zero affects only that layer.
 
-**Direct connection check.** After three consecutive transient failures, if another retry is available, PACE sends a short probe to the same endpoint and model before resending the full request. The probe can incur a model call. A failed probe pauses the role and saves its conversation and tool results. A resumed conversation may start with a probe. Each HTTP attempt records an ID, elapsed time and failure details in `events.jsonl`, including the server request ID when available.
+`PACE_RESPONSES_MAX_CONCURRENT_REQUESTS` sets a shared request limit for processes using
+the same API host and credential. The limit is retained in the local admission
+cache for later resumes. Set it to `0` to disable admission control. Requests
+wait for a slot before opening their HTTP connection and release it after the
+response, including a streamed response. Process exit also releases its slots.
+`PACE_RESPONSES_ADMISSION_DIR` selects the shared cache directory.
+
+**Direct connection check.** After three consecutive transient transport failures, PACE sends a short probe to the same endpoint and model if another retry is available. The probe can incur a model call. A permanent probe error or expired deadline pauses the role. A transient probe error leaves the next full request within the same retry budget. A resumed conversation may start with a probe. Each HTTP attempt records an ID, elapsed time and failure details in `events.jsonl`, including the server request ID when available.
 
 **When a run stops.** Fix credentials or configuration errors before trying again. An expired role deadline ends the call. After a retry limit, failed probe or interruption, inspect the diagnostic and [resume in the original problem directory](user-guide.md#resume-an-interrupted-turn). Committed steps and reserved proof states remain available. Retrying an unfinished call can incur additional usage.
 
@@ -234,10 +241,32 @@ contract match. The two providers have separate native conversation formats.
 
 ### Direct execution
 
+`PACE_RESPONSES_ROLE_TIMEOUT_SECONDS` can give a tool-using Responses role a
+longer total allowance, while `--timeout-seconds` still bounds each completion
+request, including its admission wait and retries. With no override, both
+limits retain the configured call timeout. For example, `21600` permits a
+six-hour research role with `--timeout-seconds 7200`. An explicit per-call
+research allowance remains the smaller hard cap, and nested consultations
+cannot outlive their author. Both deadlines preserve the conversation for
+resume. The runtime logs whether the request or role deadline expired and
+asks the role to save a scoped handoff in the last ten percent (at most ten
+minutes) of its allowance. This notice does not grant mathematical acceptance.
+The role override is recorded in each call's `capabilities.json`; supply the
+same environment setting on resume.
+
 PACE sends `stream=true` and `store=false` and replays local history including
-encrypted reasoning items when supplied. Tool calls take effect only after
+encrypted reasoning items when supplied. Replay omits the output-only
+`synthetic` message marker added by some gateways. The original journal retains
+that marker, text, message phases and tool receipts for resume and inspection.
+Tool calls take effect only after
 `response.completed`. A broken stream can retry without replaying completed
 tools. The local journal is `chat.json`. Server retention depends on the provider.
+If an HTTP 200 stream ends with `response.failed` or `error`, PACE retries
+transient failures and unclassified failures with a missing or unknown code
+within the same request budget. Explicit invalid requests, permission errors,
+content filtering and `response.incomplete` end the call.
+Failure events retain the error fields without copying generated output or
+encrypted reasoning. Completed tool calls stay in the local journal on retry.
 The effort `none` omits explicit reasoning effort. The Host still checks final
 receipts and independent mathematical reviews.
 
@@ -251,12 +280,23 @@ are provisional evidence. Only Survey may use `fetch_url`.
 
 `search_memory` navigates committed findings, obligations, attempts and
 verification progress in permitted research roles. Follow the source and
-receipt for the exact checked scope. Declared-only calls, blind probes and
-independent reviewers have no memory search. Checked premises are revalidated
+receipt for the exact checked scope. Blind probes and independent reviewers have no memory search. In new standard
+research turns the two RCI explorers can query shared mathematics while their
+file access stays restricted to declared inputs. Checked premises are revalidated
 transitively when reused. Alternative premise groups retain their original
 meaning. Only the checked premises explicitly recorded during review form dependency edges.
 
 ### Research scheduling and independent feedback
+
+Before the first whole review, a standard research Director can choose
+`DIRECT_PROOF` for one Prover to try a concrete solution from the original
+statement before any manuscript has been written. The Director can pair it
+with independent work from the same frozen inputs, or dispatch a single task.
+The usual budget, Auditor and Kernel rules still apply. Later whole reviews
+need changed evidence. Existing turns retain their frozen dispatch protocol.
+In new standard research turns Director maps the next dependency on the
+[shared research graph](user-guide.md#research-memory-and-task-context).
+Weak turns and earlier Planner snapshots keep their original planning path.
 
 Both resource variants use the same scheduling mechanism. A parallel group
 of Research and RCI assignments can receive new independent assignments as
@@ -264,8 +304,8 @@ slots open. Director may leave slots idle. Each additional assignment uses a
 new round and proof state, with one round reserved for final assembly when
 a round limit applies. A STOP during this optional decision drains the group.
 Assignments share frozen inputs. The parent publishes evidence after all
-required handoffs are complete. Planning, Survey, assembly and work needing a
-new premise wait for that boundary.
+required handoffs are complete. Survey, assembly and work needing a new proved
+premise wait for that boundary. In new standard research turns, researchers can discuss methods during the batch.
 
 A worker with an operational checkpoint gets one local retry per invocation
 within the session budget. A persistent failure leaves the group resumable.
@@ -307,7 +347,7 @@ To enable external theorem search, enable web retrieval and set
 the Matlas JSON format. Local HTTP is allowed for localhost testing. Without
 this setting, no theorem query is sent. The tool sends a public query, retrieval
 task and result count to the configured endpoint. Do not send unpublished
-material. Survey and unrestricted Research and Planner calls can use the tool.
+material. Survey, unrestricted Research and any legacy Planner calls can use the tool.
 Declared-only calls, blind probes and independent reviewers cannot. Check
 source statements and hypotheses before using any hit.
 
@@ -347,13 +387,24 @@ context only. Neither memory search nor computation grants a proof verdict.
 
 ### Automatic compaction
 
-At `PACE_RESPONSES_CONTEXT_CHARS` (default 160000 serialized characters,
-0 disables it), PACE passes completed exchanges to the installed Codex CLI
+PACE compacts completed exchanges when the projected text exceeds
+`PACE_RESPONSES_CONTEXT_CHARS` (default 160000, 0 disables compaction) or the
+preceding response reports at least `PACE_RESPONSES_CONTEXT_TOKENS` tokens
+(default 64000, 0 disables only this additional trigger). The text estimate
+excludes duplicate protocol fields and opaque replay data. The wire retains
+the original replay items for uncompressed exchanges. Repeated reads of
+unchanged input pages reuse a per-call cache. When text is already visible,
+the next copy points to the original message and retains pagination.
+
+PACE passes completed exchanges to the installed Codex CLI
 through `app-server` and `thread/compact/start`. Set `PACE_COMPACT_CODEX_PATH` to
 select the executable. This operation uses the same configured endpoint, model
 and effort and can incur an additional model request. The temporary Codex home
 has no personal login. The original task, corrections and recent exchanges
-remain visible. Use `recall_context` to recover an indexed exchange. The local
+remain visible. The view reserves up to a fifth of the character budget for
+exact, previously read problem, request and contract text. A bounded index
+lists source hashes, ranges and journal positions. Use `recall_context` to
+recover an indexed exchange, including the full original tool receipt. The local
 summary cache is bound to the exact journal prefix. If compaction fails, PACE
 logs the failure and keeps the previous view, which may exceed the provider's
 context limit. The CLI route uses its own native session compaction.

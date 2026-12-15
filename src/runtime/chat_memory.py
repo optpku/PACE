@@ -154,7 +154,17 @@ def _records(view, kind):
                        "preview": json.dumps(row, ensure_ascii=False)[:800]}
 
 
-def search_memory(view, query="", kind="all", offset=0):
+def search_memory(view, query="", kind="all", offset=0, **options):
+    if kind == "graph":
+        from pace.runtime import research_graph
+
+        if not research_graph.graph_enabled(view) or options.keys() - {"focus", "after"}:
+            raise ValueError("invalid or unavailable research graph query")
+        result = research_graph.inspect(view.root, query=query, offset=offset,
+                                        focus=options.get("focus", "target"), after=options.get("after", 0))
+        return research_graph.remember_read(view, dict(options, kind=kind, query=query, offset=offset), result)
+    if options:
+        raise ValueError("graph filters require kind=graph")
     if view.declared_only or view.blind or view.role not in MEMORY_ROLES:
         raise ValueError("research memory is not available in this role")
     if (kind not in {"all", "finding", "obligation", "attempt", "progress", "definition"}

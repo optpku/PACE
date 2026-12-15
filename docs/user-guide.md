@@ -64,7 +64,33 @@ In the problem directory, open the relevant turn's `work/turnNNN/final_report.js
 
 Auditor and Kernel use model-based natural-language review. A failed candidate leaves the claim open unless there is a separate verified disproof. For example, a checked bound for a special case does not establish a bound for the full class.
 
-For results across turns, start with `results/findings/catalog.md`. `archive.md` in the same directory links the original manuscripts and verification records, including earlier versions. Check their hypotheses before reusing a result. The Web application can generate reader copies and downloads from the saved evidence.
+Read `results/findings/results-library.md` for the goal, significant results,
+their assumptions and any outstanding question. Open `manuscripts/catalog.md`
+in that folder for the selected proofs and counterexamples. A new project
+can have no reader edition until a substantial result is selected.
+
+After a round or a parallel batch commits, the existing Reporter receives the
+original problem, the current edition and newly checked material in a single
+editorial request. A reduction can be valuable even when the larger proof
+remains open. Reporter selects standalone results (`PUBLISH`), groups useful
+complementary cases (`MERGE`), and omits routine steps and duplicates (`SKIP`).
+Each grouped argument keeps its own hypotheses and text. No quota applies.
+The Host supplies the original texts and accepts only decisions for that batch.
+An unchanged batch reuses all decisions, including omissions. If editing fails,
+unaffected entries stay available and the pending edits can be retried at the
+next update or at final delivery.
+
+A numbered finding can appear as `R0001.md`. A significant local argument can appear in
+a file named `L` followed by its short version identifier and `.md` only when its exact text, inputs and passing consultation agree and
+the author round has been committed. This grants no new proof authority.
+A verified final answer always appears under its own number or `answer.md`.
+The bound final report determines whether this is a partial result, a proof
+or a refutation. Editorial summaries are reading aids.
+
+The private working catalogue in `work/state/findings/catalog.md` includes
+active numbered results regardless of display. `work/state/findings-archive.md`
+indexes the originals and reviews. `work/state/results-library.json` retains
+editorial decisions separately. Research reports and papers are explicit tasks.
 
 The core stores `orientation/`, `round1/`, `round2/` and `finalization/` directly
 under each `work/turnNNN/`. RCI keeps original manuscripts in numbered
@@ -186,14 +212,48 @@ Each research task freezes its required inputs,
 on-demand archives and its route version under `roundN/assignment/`. Resume checks
 those versions before continuing; later route edits do not change saved inputs.
 Director can dispatch a clear next task under the root target or a registered
-obligation. Planner is called for shared dependencies or consequential route
-choices. It delivers a compact route and relations, and the parent commits its
-shared pointer.
+obligation. New standard research turns use a shared graph. The Director owns
+planning and can propose a method and assign its premises in one decision.
+Weak turns and earlier turns with a frozen Planner retain that specialist.
+
+A claim is a node. Each method explains how a group of premises jointly
+implies the claim. Methods can share premises or offer different proofs.
+Director, Research and the RCI conjecture and mechanism explorers can publish
+while peers are working. Prover can consult the graph. Reviewers, critics and
+blind probes receive no graph tools. Responses and the native Codex bridge
+expose the same operations.
+
+```python
+route = share_research(about="target", text="Split by orbit type and sum the two bounds",
+                       premises=[{"statement": "Uniform bound for isolated orbits"},
+                                 {"statement": "Uniform bound for the remaining orbits"}])
+bound = route["premises"][0]
+page = search_memory(kind="graph", focus=bound)
+question = share_research(about=route["id"], text="Do both bounds use the same parameters?",
+                          challenge=True)
+updates = search_memory(kind="graph", focus=bound, after=page["cursor"])
+```
+
+These examples describe model tools. Use a returned claim ID in `obligation_ids`
+or reuse it in another method. Omit `premises` to post a finding. Supply a
+`statement` to create a narrower question, or `reply_to` for a response to a
+finding on the same subject. Focus a query on a claim, method or `*`. Use
+`next_offset` for more results. The cursor tracks new posts. Each query also
+shows current scoped reviews and recent committed attempts.
+
+Host records publications in the turn event journal. New reads see new posts,
+including those published before a batch ends. Prior Responses exchanges
+retain their original tool results on resume. The Host binds an assigned
+question to its exact statement. Only a reviewed original can justify reuse.
+An objection highlights the affected inference and leaves independent methods
+available. When two consecutive decisions revisit an open claim without a
+checked advance, Director is prompted to reconsider what the consumer needs.
+The prompt leaves scheduling to Director.
 
 Required reading and on-demand archives have separate lists, but both grant
 read-only access through the compatible API's file tools. The Director can follow
 the Host's problem and memory indexes; task roles use their saved archive lists.
-Public findings link to their exact manuscripts and reviews across turns. An
+The private catalogue resolves findings to their exact originals and reviews across turns. An
 arbitrary link in a manuscript does not grant additional access, and blind probes
 retain only their supplied statement and permitted assumptions.
 
@@ -208,12 +268,8 @@ requirements, or an evidence-backed revision of a required dependency, resets
 the target counter. Missing-input attempts do not count. In standard research,
 Director uses this assessment to choose what to prove
 next and dispatches a known derivation to Research or a new mechanism to RCI.
-When dependencies between routes are unclear or new evidence changes the choice,
-Planner receives the same assessment and the current proof DAG. It expands the
-affected dependencies and returns the open obligations and their prerequisites.
-Director chooses which to pursue. Evidence already incorporated in the DAG
-supports the next proof task without another planning pass. Stopping criteria
-are optional.
+Director can start again from the original goal, weaken an intermediate
+requirement or continue a method with new evidence.
 
 For `standard`, an auxiliary lemma can be used provisionally in the next
 proof. The Host queues applications for open target requirements,
@@ -240,15 +296,29 @@ judges each use under its own premises. Auditor and Kernel both review the
 whole candidate after a completed audit, including an audit that finds a gap.
 Both variants reuse the decisions already completed for the same bound scope.
 
-In new standard research turns, Planner records changed obligations and their dependencies.
-The Host fills in the assigned route and branch. Planner may edit the assigned IDs and add nodes on that branch. Other nodes can be referenced as dependencies. A shared statement and scope passage needs one locator.
 RCI sends a finished mechanism for independent review with `SUBMIT_MECHANISM`; a proposal that
 still needs mathematical feedback goes to Critic. Prover hands over one candidate with a
 dependency manifest pinned at dispatch. A later catalogue update preserves the selected original and verification receipt on resume. Auditor classifies its target coverage as complete, permitted
 partial, or insufficient. Kernel independently decides mathematical validity and publication.
 
+After rejecting a proof on mathematical grounds, the Kernel can compare the
+next revision with its prior objection in the ordinary verification call.
+`repair_progress.json` records the Kernel's `blocker_comparison` and reason.
+`SAME` indicates the same unsupported inference. `DIFFERENT` marks a different
+first gap and leaves the fate of the earlier issue open. `RESOLVED` explicitly
+confirms the previous issue was addressed on a passing proof. `UNCERTAIN`
+records an inconclusive comparison. Missing or incompatible evidence leaves
+the comparison empty. This advice cannot change the acceptance decision,
+the audited scope or permission to reuse a result.
+
 Each completed Research, Prover or RCI handoff produces `roundN/progress.md` and
-`roundN/research_delta.json`. In new standard research turns the Host records an ordinary single Research manuscript directly. Its delivery alone gives no mathematical progress credit. On a work order, Director can specify the exact obligation and premise files for an independent check in `review_uses`. With a unique original, the Host queues that check, including a self-contained use with an explicit empty premise list. Reporter identifies the original or dependencies when their correspondence is unclear. Whole candidates go through Auditor and Kernel first. Reporter does not write proofs, retrieve sources,
+`roundN/research_delta.json`. In standard research, a Research or RCI author can identify
+a scoped local result (`LOCAL_RESULT`) or a method obstruction (`METHOD_OBSTRUCTION`)
+with a structured assessment bound to its original. A single submission without
+that assessment is `MANUSCRIPT_DELIVERED`. It still goes to any requested review
+and earns no automatic progress credit. Reporter interprets ambiguous joint
+submissions. A label in manuscript prose has no effect on the counters.
+On a work order, Director can specify the exact obligation and premise files for an independent check in `review_uses`. With a unique original, the Host queues that check, including a self-contained use with an explicit empty premise list. Reporter identifies the original or dependencies when their correspondence is unclear. Whole candidates go through Auditor and Kernel first. Reporter does not write proofs, retrieve sources,
 or authorize acceptance. Intermediate derivations can inform the next task as
 provisional evidence. Reporter identifies any manuscript that needs independent
 review now and any established application to an eligible obligation. The finding verifier
@@ -260,7 +330,7 @@ a standard-mode check with an authorized, version-bound verdict with a checked s
 receives the statement and conditions directly and can open the evidence on demand. If a joint review finishes
 the applications but the manuscript check is interrupted, a manuscript-only
 retry uses its saved evidence and preserves the application decisions. RCI
-subphases do not each call Reporter. Planner writes `route_relations.json`
+subphases do not each call Reporter. In turns with Planner, it writes `route_relations.json`
 for dependency changes. In a local revision it can declare
 `relations_unchanged` in the patch so the Host records an empty change.
 In new standard research turns, a scoped application brings its original argument
@@ -308,4 +378,4 @@ updates shared memory. `memory/README.md` links the latest task progress.
 
 Use the original PACE version to resume a turn with a retired research handoff protocol. Current standard research accepts Reporter nominations from the assigned mathematical manuscripts. Control files and Critic notes can never be nominated for independent review.
 
-Planner can mark an unused route obligation `DEFERRED` or `SUPERSEDED`, with its reason in the route manuscript. This does not retract historical evidence. Splitting a task retains its ancestor obligations for obstacle lookup and reassessment; local progress alone does not close the parent target.
+In turns with Planner, that specialist can mark an unused route obligation `DEFERRED` or `SUPERSEDED`, with its reason in the route manuscript. This does not retract historical evidence. Splitting a task retains its ancestor obligations for obstacle lookup and reassessment; local progress alone does not close the parent target.

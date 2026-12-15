@@ -422,10 +422,12 @@ def commit_research_memory(root: Path, result_refs=None) -> None:
                 "branch_id": context["branch_id"],
                 "obligation_ids": context["obligation_ids"],
             }
+            if "decision_ref" in context:
+                record["decision_ref"] = context["decision_ref"]
             record["commit_id"] = digest(record)
             _write_json_atomic(root / commit_ref, record)
         if record["commit_id"] not in index["commits"]:
-            _apply_research_commit(index, record, commit_ref)
+            _apply_research_commit(root, index, record, commit_ref)
             _write_json_atomic(index_path, index)
         if not recorded_id:
             append_event(
@@ -440,9 +442,12 @@ def commit_research_memory(root: Path, result_refs=None) -> None:
     refresh_application_memory(root)
 
 
-def _apply_research_commit(index, record, commit_ref):
+def _apply_research_commit(root, index, record, commit_ref):
     from pace.contracts.research.memory import application_review_identity
 
+    from pace.runtime.research_graph import include_claims
+
+    include_claims(root, index, record.get("obligation_ids", ()))
     payload = record["payload"]
     # Outcome nodes share the proof index but never replace a Planner manuscript.
     for row in payload.get("outcomes", ()):
@@ -497,6 +502,8 @@ def _apply_research_commit(index, record, commit_ref):
                 **delta,
                 "commit_ref": commit_ref,
                 "result_ref": record["result_ref"],
+                **({"decision_ref": record["decision_ref"]} if "decision_ref" in record else {}),
+                **({"graph_summary": payload["graph_summary"]} if "graph_summary" in payload else {}),
                 **(
                     {"research_problem_ref": payload["research_problem_ref"]}
                     if payload.get("research_problem_ref")
@@ -539,7 +546,7 @@ def rebuild_research_index(root: Path) -> dict:
             root, ref, index["target"], notified.get(commit_ref)
         )
         if record["commit_id"] not in index["commits"]:
-            _apply_research_commit(index, record, commit_ref)
+            _apply_research_commit(root, index, record, commit_ref)
     _write_json_atomic(root / RESEARCH_INDEX_REF, index)
     # Application receipts are an independent, precisely bound source of authority.
     refresh_application_memory(root)

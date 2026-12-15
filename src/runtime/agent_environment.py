@@ -84,7 +84,10 @@ def role_home(
 
 def prepare_role_environment(workdir: Path, role: str, *, instructions: str) -> None:
     """Persist caller-composed instructions; runtime does not select role policy."""
-    path = role_home(workdir, role) / "AGENTS.md"
+    home = role_home(workdir, role)
+    if home is None:
+        raise ValueError(f"unknown agent role: {role}")
+    path = home / "AGENTS.md"
     if not path.is_file() or path.read_text(encoding="utf-8") != instructions:
         _write_text_atomic(path, instructions)
 
@@ -198,8 +201,8 @@ def call_environment(workdir: Path, role: str, metadata: dict | None = None) -> 
         home = role_home(workdir, role)
         if home is not None and in_parallel_role_slot():
             instructions = home / "AGENTS.md"
-            template = _role_template(workdir, role) / "AGENTS.md"
-            if instructions != template and not instructions.is_file():
-                _write_text_atomic(instructions, template.read_text(encoding="utf-8"))
+            template = _role_template(workdir, role)
+            if template is not None and home != template and not instructions.is_file():
+                _write_text_atomic(instructions, (template / "AGENTS.md").read_text(encoding="utf-8"))
         values["agent_home"] = str(home) if home else ""
     return values

@@ -97,7 +97,7 @@ If acquisition fails, report what was actually attempted and observed, separate
 unattempted leads from retrieval failures, and summarize the precise mathematical
 obligations still open. In proof mode, hand them to Prover. In research mode,
 when the original request requires mathematical resolution, hand them to
-Planner/Research/Prover for independent derivation, alternative routes, or scoped
+Research/Prover for independent derivation, alternative routes, or scoped
 results. For source-only work, retain them as source limitations rather than
 adding new proof obligations. Missing literature
 does not invalidate the problem or establish a counterexample. Do not repeatedly

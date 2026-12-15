@@ -19,10 +19,10 @@ PACE invokes Codex CLI with `--dangerously-bypass-approvals-and-sandbox` for una
 
 ## 1. Install the local source
 
-Clone the `codex` branch to install the version described here.
+Clone the default `main` branch. To select `codex` explicitly, add `--branch codex` to the clone command.
 
 ```bash
-git clone --branch codex https://github.com/optpku/PACE.git
+git clone https://github.com/optpku/PACE.git
 cd PACE
 ```
 
@@ -121,8 +121,8 @@ From the repository root, follow the [quickstart example](../examples/quickstart
 
 | Symptom | Action |
 |---|---|
-| Clone reports `Repository not found` or permission denied | Confirm the URL and that your GitHub account can access the repository; GitHub access is separate from Codex sign-in. Download the `codex` branch. |
-| The checkout lacks the documented `pace` command or layout | Update to the current `codex` branch, then install from its directory containing `pyproject.toml`. |
+| Clone reports `Repository not found` or permission denied | Confirm the URL and that your GitHub account can access the repository; GitHub access is separate from Codex sign-in. Download the branch you intend to install. |
+| The checkout lacks the documented `pace` command or layout | Update your selected branch, then install from its directory containing `pyproject.toml`. |
 | `pace: command not found` | Activate `.venv`, or run `.venv/bin/pace`; confirm the local package is installed. |
 | `ModuleNotFoundError: pace` | Use the Python interpreter in the environment where PACE was installed. |
 | `ModuleNotFoundError: sympy` in an agent tool call | Use the absolute Python path in the call's execution capabilities; a nested shell's `python3` may belong to another environment. Install `.[math]` into the PACE environment if it is actually missing. |

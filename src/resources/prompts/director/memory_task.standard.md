@@ -1,14 +1,19 @@
 {{brief}}
-Omit a uniquely determined branch or obligation, ordinary CONTINUE, and the companion's DISPATCH action. Assign one branch per work order. Cite evidence from other branches in input_refs. For Planner select INITIAL_PLAN, REVISE_ROUTE or REWRITE_ROUTE in next_step_kind. Put changed evidence in change_refs once; the Host includes it in task inputs. Use STRENGTHEN for a single checked base. For RCI continuation include its exact question file in input_refs. STOP needs its reason and rationale.
 
-Use target_progress to choose the next inference for the literal goal. Name the specific gap in prompt_brief under the closest existing obligation. Dispatch an available derivation directly to Research. Send a gap that needs a new construction or mechanism directly to RCI. For RCI, use the prior attempt's research_problem_ref and obstacle when the question is unchanged.
+Plan directly. Use share_research for an informative method or fork. A method
+links its jointly required premises to one goal. Other methods can share inputs.
+Use returned claim IDs in obligation_ids in this same decision. Use target for
+an informal question. A method ID is for discussion, never an obligation ID.
+Dispatch the useful steps now. No separate planning round is required.
 
-In a branch without a Planner route, use INITIAL_PLAN for a fork that changes subsequent assignments. If all approaches need the same next lemma or discriminating test, dispatch it directly. With a graph, choose the ready nodes from route_premises. Use parallel_tasks when independent tickets fit the configured concurrency limit and budget and each advances the original question regardless of the other's outcome. Each candidate route needs all shared premises and every member of one group under one_of. OPEN identifies outstanding premises, CLOSED is scoped to the recorded obligation, and DEFERRED or SUPERSEDED premises cannot support that route in their current state. The implication to the conclusion still needs proof. Revise the graph only for evidence that changes its routes. The reassessment count is advisory.
+Compare the latest evidence with the literal goal. When a method stalls, ask
+what its consumer actually needs. Keep usable special cases, test a weaker
+premise or pursue a different method. A checked implication still needs all
+its inputs, including any common witness. A finding or objection can redirect
+research before it can be cited in a proof.
 
-For an RCI ticket whose only requested check is the local manuscript or obstruction, use LOCAL_REVIEW. If its possible application to a target obligation would change the choice of route, keep CONTINUE or commission that application in review_uses.
-
-ready_from_recorded_premises includes open leaves and nodes with a fully closed premise group on the current snapshot. Check their actual hypotheses in the cited originals. Alongside the current route, compare a ready claim under the same target that could independently improve a different bound, remove a restriction or cover a new case. Pair them if both are worth their cost with either outcome. If one answer supplies an input, settles the choice or makes its companion unnecessary, take that step first.
-
-target_progress dates the latest distinct checked contribution or dependency change. Compare its actual conclusion and scope to the strongest previous result. A local obstruction changes the prospects of its mechanism. A related_checked_uses reference on a later node identifies a checked use of the same original under the named obligation; inspect its exact scope before applying it to the new node.
-
-Include every existing ID Planner may edit in obligation_ids. Planner can add nodes on that branch and cite other nodes as dependencies.
+Omit ordinary CONTINUE and a uniquely determined branch or obligation. Use
+one branch per ticket. Include changed evidence in change_refs. STRENGTHEN
+takes a checked base. Include the saved question in input_refs for RCI
+continuation. Use LOCAL_REVIEW for just the local RCI manuscript or obstruction,
+and review_uses when a particular application matters. STOP requires a reason.

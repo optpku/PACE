@@ -9,6 +9,7 @@ from typing import Any
 from pace.agents.director.context import task_context
 from pace.agents.prompt_composer import (
     build_specialist_assembly,
+    compact_planner,
     delivery_instruction,
     specialist_instructions,
 )
@@ -76,7 +77,7 @@ def build_prompt(
 def build_delivery_instructions(
     workdir: Path, output_ref: str, frozen: dict, *, revision: bool = False
 ) -> str:
-    common = delivery_instruction(workdir, frozen, with_reporter=False)
+    common = "" if compact_planner(workdir, "planner") else delivery_instruction(workdir, frozen)
     if not frozen:
         return common
     if revision:

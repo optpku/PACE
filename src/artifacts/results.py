@@ -24,8 +24,10 @@ from .workspace import (
 
 FINDINGS_STATE_REF = "work/state/findings.json"
 FINDINGS_INDEX_REF = "results/findings/README.md"
-FINDINGS_CATALOG_REF = "results/findings/catalog.md"
-FINDINGS_ARCHIVE_REF = "results/findings/archive.md"
+FINDINGS_LIBRARY_REF = "results/findings/results-library.md"
+FINDINGS_CATALOG_REF = "work/state/findings/catalog.md"
+READER_CATALOG_REF = "results/findings/manuscripts/catalog.md"
+FINDINGS_ARCHIVE_REF = "work/state/findings-archive.md"
 
 
 def _read_state(path: Path, default: dict) -> dict:
@@ -34,13 +36,35 @@ def _read_state(path: Path, default: dict) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def finding_reference(finding_id: str) -> str:
+    if not re.fullmatch(r"R[0-9]+", finding_id):
+        raise ValueError("invalid finding identity")
+    return f"work/state/findings/{finding_id}.md"
+
+
+def finding_aliases(row: dict) -> tuple[str, ...]:
+    """Old signed references stay resolvable after their public copies are removed."""
+    ident, ref = row.get("finding_id", ""), row["ref"]
+    if re.fullmatch(r"R[0-9]+", ident) and ref in {
+        f"results/findings/{ident}.md", f"results/findings/manuscripts/{ident}.md"
+    }:
+        return (ref, finding_reference(ident))
+    return (ref,)
+
+
 def finding_entries(workdir: Path, *, require_document: bool = True) -> list[dict]:
     root = Path(workdir)
     state = _read_state(root / FINDINGS_STATE_REF, {"entries": []})
-    if not require_document:
-        # Identities are committed before their readable projections are written.
-        return state["entries"]
-    return [row for row in state["entries"] if (root / row["ref"]).is_file()]
+    entries = []
+    for row in state["entries"]:
+        # Older ledgers keep the exact path signed by the reviewer. Once rebuilt,
+        # use the private identity for new assignments, including skipped results.
+        private = finding_aliases(row)[-1]
+        if private != row["ref"] and (root / private).is_file():
+            row = dict(row, ref=private)
+        if not require_document or (root / row["ref"]).is_file():
+            entries.append(row)
+    return entries
 
 
 def publication_archive_refs(root: Path, entries: Iterable[dict] | None = None) -> list[str]:
@@ -203,9 +227,11 @@ def publish_finding(
     round_index: int,
     publication: dict,
 ) -> str:
-    """Apply the verifier's CREATE/UPDATE/NONE decision and retain exact source versions."""
+    """Apply only the action authorized for this version and retain the originals."""
+    from .checked_manuscripts import checked_publication
+    from pace.contracts.research.fact_status import restrictions
 
-    root = Path(workdir)
+    root = Path(workdir).resolve()
     state = _read_state(root / FINDINGS_STATE_REF, {"entries": [], "publications": []})
     entries = state["entries"]
     history = state["publications"]
@@ -229,7 +255,7 @@ def publish_finding(
         if action == "UPDATE":
             reference = publication["finding_ref"]
             previous = next(
-                (item for item in entries if item["ref"] == reference), None
+                (item for item in entries if reference in finding_aliases(item)), None
             )
             if previous is None:
                 raise ValueError("UPDATE must name a current finding")
@@ -240,7 +266,7 @@ def publish_finding(
                 default=0,
             )
             finding_id = f"R{next_id:04d}"
-            reference = f"results/findings/{finding_id}.md"
+            reference = finding_reference(finding_id)
         if not (root / source_ref).read_text(encoding="utf-8").strip():
             raise ValueError("checked manuscript is empty")
         if not (root / verification_ref).is_file():
@@ -254,6 +280,7 @@ def publish_finding(
             "turn_id": current_turn(root),
             "action": action,
         }
+        checked_publication(root, row)
         history.append(row)
         if previous is not None:
             entries[entries.index(previous)] = dict(row)
@@ -261,36 +288,22 @@ def publish_finding(
             entries.append(dict(row))
         # Commit the identity and source first so replay completes this same publication.
         _write_json_atomic(root / FINDINGS_STATE_REF, state)
-    current = next((item for item in entries if item["ref"] == row["ref"]), None)
-    # Replaying an earlier stage must never roll back a later checked update.
-    if (
-        current is not None
-        and current["source_ref"] == source_ref
-        and current["verification_ref"] == verification_ref
-    ):
-        document = root / row["ref"]
-        source = root / source_ref
-        body = source.read_text(encoding="utf-8")
-        body = relocate_links(body, source, document)
-        verification_link = Path(
-            os.path.relpath(root / verification_ref, document.parent)
-        ).as_posix()
-        lines = [
-            f"> 发布状态：已通过独立核验，适用范围见[核验记录]({verification_link})。",
-            "> 下文保留送审原稿，文中的“待核验”等状态说明记录的是送审时的状态。",
-            "",
-            body.rstrip(),
-            "",
-            "---",
-            "",
-            f"成果编号：{row['finding_id']}。",
-        ]
-        source_link = Path(
-            os.path.relpath(root / source_ref, document.parent)
-        ).as_posix()
-        lines.append(f"- [核验原稿]({source_link})")
-        _write_text_atomic(document, "\n".join(lines) + "\n")
-    return row["ref"]
+    else:
+        checked_publication(root, row)
+    # Only the current checked version may refresh the private working copy.
+    if row in entries and source_ref not in restrictions(root):
+        write_finding_view(root, row)
+    return finding_reference(row["finding_id"]) if row["finding_id"] else ""
+
+
+def write_finding_view(root: Path, row: dict) -> str:
+    source = root / row["source_ref"]
+    path = root / finding_reference(row["finding_id"])
+    raw = source.read_text(encoding="utf-8")
+    body = relocate_links(raw, source, path)
+    if not path.is_file() or path.read_text(encoding="utf-8") != body:
+        _write_text_atomic(path, body)
+    return raw
 
 
 def verification_components(root: Path, report: dict) -> dict:

@@ -83,7 +83,7 @@ def fact_action(ws, action, selector="", reason=""):
         selected = rows.get(selector)
         if not selected:
             from pace.artifacts.results import finding_entries
-            selected = next((r for r in finding_entries(ws.root) if r["finding_id"] == selector), None)
+            selected = next((r for r in finding_entries(ws.root, require_document=False) if r["finding_id"] == selector), None)
         if not selected:
             raise ValueError("unknown published fact")
         root = ws.root
@@ -103,4 +103,8 @@ def fact_action(ws, action, selector="", reason=""):
         actions.append({"source": binding(root, ref), "receipt": binding(root, receipt),
                         "status": status, "reason": reason.strip()})
         _write_json_atomic(root / ACTIONS, {"actions": actions})
+        from pace.artifacts.results import FINDINGS_CATALOG_REF, FINDINGS_LIBRARY_REF
+        if any((root / path).is_file() for path in (FINDINGS_CATALOG_REF, FINDINGS_LIBRARY_REF)):
+            from pace.orchestrator.results import refresh_findings_indexes
+            refresh_findings_indexes(root, incremental=True)
         return {"source": ref, "action": status, "holds": restrictions(root)}

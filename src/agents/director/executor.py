@@ -346,6 +346,7 @@ class AssignmentExecutor:
         round_index: int,
         *,
         snapshot_round: int | None = None,
+        decision_ref: str = "",
     ) -> tuple[str, ...]:
         """Bind execution inputs without changing the Director's ticket."""
 
@@ -378,7 +379,7 @@ class AssignmentExecutor:
                 self._round_ref(round_index, "assignment/task.json"),
                 decision,
                 refs,
-                director_context_ref=self._round_ref(
+                director_context_ref=decision_ref or self._round_ref(
                     snapshot_round or self.snapshot_round or round_index, "director_context.json",
                 ),
             )
@@ -961,7 +962,7 @@ class AssignmentExecutor:
                 call_id=manifest.get("composer_call_id", ""),
             )
 
-        from pace.agents.prompt_composer import append_skill_catalog
+        from pace.agents.prompt_composer import append_skill_catalog, compact_planner
         from pace.runtime.prompts import standard_workflow
 
         composer_record = _coerce_composer(_invoke(
@@ -991,7 +992,8 @@ class AssignmentExecutor:
             final_prompt = append_skill_catalog(
                 final_prompt,
                 workdir=self.workdir,
-                on_demand=decision.agent_id == "research" and standard_workflow(self.workdir),
+                on_demand=(decision.agent_id == "research" and standard_workflow(self.workdir))
+                or compact_planner(self.workdir, decision.agent_id),
             )
         _validate_composer_prompt(final_prompt, source="task prompt")
         _write_text(prompt_path, final_prompt)
@@ -1195,6 +1197,8 @@ class AssignmentExecutor:
     ) -> DirectorLedState:
         if research_memory_enabled(self.workdir) and standard_research(self.workdir):
             # The durable verifier envelope is restored before this step on resume.
+            if self.reporter is None:
+                raise DirectorLedEngineError("standard research needs a Reporter for verified candidates")
             self.reporter(state.last_specialist_result_ref)
             if self.commit_progress and self.commit_memory_callback is not None:
                 self.commit_memory_callback(workdir=self.workdir, result_refs=(state.last_specialist_result_ref,))

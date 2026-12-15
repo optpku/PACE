@@ -17,7 +17,9 @@ PACE investigates **open mathematical conjectures** and writes natural-language 
 
 Omit `--mode` on `run` or `continue` to let PACE choose for the current question. Uncertain cases go to `research`. Both modes use independent, model-based natural-language review. The [prompt variant](docs/configuration.md#packaged-resource-defaults) (`standard` or `weak`) is a separate setting.
 
-On this `codex` branch, the Director can assign independent work as slots open. Authors can request [feedback during research](docs/configuration.md#research-scheduling-and-independent-feedback). Final acceptance still requires independent review.
+In new `standard` research turns, the Director proposes methods and assigns subproblems on a [shared research graph](docs/user-guide.md#research-memory-and-task-context). Researchers can exchange findings and objections as they work. The `weak` variant and older checkpoints retain their original planning workflow.
+
+The Director can assign independent work as slots open. Authors can request [feedback during research](docs/configuration.md#research-scheduling-and-independent-feedback). Final acceptance still requires independent review.
 
 <details>
 <summary>View the research workflow</summary>
@@ -31,7 +33,7 @@ On this `codex` branch, the Director can assign independent work as slots open. 
 Use **Python 3.11+** on macOS, Linux or WSL. Run these commands in Bash.
 
 ```bash
-git clone --branch codex https://github.com/optpku/PACE.git
+git clone https://github.com/optpku/PACE.git
 cd PACE
 python3 -m venv .venv
 source .venv/bin/activate
@@ -85,7 +87,7 @@ Use `outputs/my-conjecture` instead for the research example. [Recovery details]
 | What you need | Where to look inside the problem directory |
 |---|---|
 | Outcome and verification records | `work/turnNNN/final_report.json` and its `artifact_refs` |
-| Checked results across turns | `results/findings/catalog.md` and `results/findings/archive.md` |
+| Selected results and proofs | `results/findings/results-library.md` and `results/findings/manuscripts/catalog.md` |
 | Markdown report | `pace outline` → `pace report` → `results/research_report.md` |
 | Paper | `pace paper-outline` → `pace paper` → `results/paper/main.tex` and, on a successful build, `main.pdf` |
 

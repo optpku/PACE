@@ -650,7 +650,7 @@ class DirectorLedEngine(AssignmentExecutor):
                     validate_director_reference_bindings(accepted, self.workdir)
                     for task in (accepted, *accepted.parallel_tasks):
                         scope_error = next(director_obligation_errors(
-                            task, inputs["obligation_versions"], obligation_branches,
+                            task, inputs["obligation_versions"], obligation_branches, root=self.workdir,
                         ), None)
                         if scope_error:
                             raise scope_error

@@ -14,6 +14,7 @@ from pace.artifacts.results import (
 from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material
 from pace.contracts.research.memory import commissioned_scope_ref
 from pace.contracts.verification.decision import validate_publication
+from pace.runtime.json_values import as_dict as _as_dict
 from pace.runtime.prompts import (
     scoped_finding_review,
     standard_research,
@@ -134,9 +135,9 @@ def _source_citations(workdir, draft_ref, refs):
         if "](" not in line and "]:" not in line:
             continue
 
-        def locate(path):
+        def locate(path, line_number=number):
             if path in sources:
-                locations.setdefault(sources[path], set()).add(number)
+                locations.setdefault(sources[path], set()).add(line_number)
             return path, ""
 
         relocate_links(line, draft, draft, resolve=locate)
@@ -215,6 +216,7 @@ def _verify_compact(
         }
         for number, item in numbered.items()
     ]
+    review_ref = request["review_ref"] if request and numbered else ""
     host_publication = not publication and standard_workflow(workdir)
     task = (
         "Review the complete submitted manuscript and decide publication."
@@ -227,8 +229,9 @@ def _verify_compact(
         task += " No numbered applications are assigned. Omit application_checks."
     context = workdir / Path(draft_ref).parent / "assignment/context.json"
     base = json.loads(context.read_text()).get("strengthening_base") if checked and context.is_file() else None
+    update_ref = None
     addendum = base is not None and base["source"]["ref"] in checked
-    if addendum:
+    if base is not None and addendum:
         update_ref = next((entry["ref"] for entry in finding_entries(workdir)
                            if entry["source_ref"] == base["source"]["ref"]
                            and entry["verification_ref"] == base["receipt"]["ref"]), None)
@@ -253,7 +256,7 @@ def _verify_compact(
             "Open other manuscript sections if a specific issue requires it.\n"
             f"Prior checked statement: {checked_statement}"
         )
-        if scoped and request.get("prior_review"):
+        if scoped and request and request.get("prior_review"):
             prior_ref = request["prior_review"]["ref"]
             archive_refs = tuple(dict.fromkeys((*archive_refs, prior_ref)))
             task += f"\nOriginal receipt for its exact conditions (on demand): `{prior_ref}`."
@@ -323,7 +326,7 @@ def _verify_compact(
             archive_refs = tuple(dict.fromkeys((*archive_refs, *(ref for ref in refs if ref not in direct))))
             refs = tuple(ref for ref in refs if ref in direct)
     catalogue = (
-        f"`{FINDINGS_CATALOG_REF}` and its linked current findings, original sources and reviews."
+        f"`{FINDINGS_CATALOG_REF}` and its linked current findings. Use the private archive for original sources and reviews."
         if FINDINGS_CATALOG_REF in archive_refs else ""
     )
     lookup = []
@@ -464,7 +467,7 @@ def _verify_compact(
                     "status": row["status"],
                     **({"scope_ref": scope_ref} if (scope_ref := commissioned_scope_ref(item)) else {}),
                     "reuse_authorized": row["status"] == "APPLICABLE",
-                    "review_ref": request["review_ref"],
+                    "review_ref": review_ref,
                     "reason": row["reason"].strip(),
                 }
             )
@@ -475,7 +478,7 @@ def _verify_compact(
         if numbered:
             from pace.artifacts.workspace import path_has_symlink_component
 
-            review_path = workdir / request["review_ref"]
+            review_path = workdir / review_ref
             if path_has_symlink_component(workdir, review_path):
                 raise ValueError("unsafe application review path")
             summary = verdict["summary"].strip()
@@ -704,9 +707,6 @@ def _validate_finding_receipt(payload, *, current_finding_refs=None):
             }
         )
     return diagnostics
-
-
-from pace.runtime.json_values import as_dict as _as_dict
 
 
 def review_argument(*, llm, workdir, draft_ref, input_refs, round_index, on_accept):

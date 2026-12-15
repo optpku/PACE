@@ -64,6 +64,8 @@ class RciPipeline:
             phase_name = phase.lower()
             directory = attempt / f"{ordinal:03d}_{phase_name}"
             if phase == "MECHANISM_CRITIC":
+                if routing is None or not routing.get("mechanism_ref"):
+                    raise ValueError("mechanism review requires the submitted mechanism")
                 cited = cited_manuscripts(root, routing["mechanism_ref"], manuscripts)
                 assembly = directory / "prompt_assembly.json"
                 if cited and assembly.is_file():
@@ -137,9 +139,7 @@ class RciPipeline:
         def submit_originals(payload):
             nonlocal manuscripts
             originals = payload.get("manuscript_refs", ())
-            if not compact or not originals or not (
-                payload["action"] in {"HANDOFF", "SUBMIT_MECHANISM"}
-            ):
+            if not compact or not originals or payload["action"] not in {"HANDOFF", "SUBMIT_MECHANISM"}:
                 return False
             # Retain cited earlier drafts without nominating unrelated exploration.
             graph = {}

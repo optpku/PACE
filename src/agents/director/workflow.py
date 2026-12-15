@@ -16,7 +16,7 @@ from pace.artifacts.events import append_event
 from pace.artifacts.workspace import RunWorkspace, work_ref
 from pace.contracts.problem.loader import Problem
 from pace.contracts.proof.binding import load_active_target
-from pace.pipeline_types import MAX_PROOF_STATES, PipelineResult
+from pace.pipeline_types import MAX_PROOF_STATES, PipelineResult, RecoveryRequest
 from pace.runtime.profiling import ProfileRecorder
 from pace.runtime.schema import validate_json_instance
 
@@ -236,7 +236,6 @@ def resume_research_checkpoint(workspace: RunWorkspace, continue_pipeline):
     """Use a bound terminal result or resume its exact pending mathematical or delivery phase."""
     from pace.agents.director.recovery import (
         RecoveryError,
-        RecoveryRequest,
         _project_terminal_result,
         _read_json_object,
         _restore_operational_checkpoint,

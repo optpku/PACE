@@ -186,11 +186,7 @@ def _verify_candidate(
         verified_progress = (
             _read_object(progress_path) if progress_path is not None else {}
         )
-        previous_proof_md, previous_proof_id, previous_kernel = _previous_candidate(
-            root,
-            context,
-            target_contract_id=target_id,
-        )
+        previous = _previous_candidate(root, context, round_index, target_id)
 
         authority_ref = _artifact_ref(
             context.get("authority_artifact_ref")
@@ -295,13 +291,12 @@ def _verify_candidate(
             auditor_artifact_ref=auditor_ref,
             kernel_artifact_ref=f"{state_dir}/math_verifier_kernel.json",
             report_artifact_ref=verification_ref,
-            previous_proof_md=previous_proof_md,
-            previous_proof_id=previous_proof_id,
-            previous_math_verifier_kernel=previous_kernel,
+            previous_kernel=previous.get("kernel", {}),
+            previous_proof_md=previous.get("proof_text", ""),
             agent_call_ids=verification_call_ids,
             search_context_refs=dependencies,
             prior_scope=(
-                _prior_scope(root, context.get("completed_result_refs", ()), result_ref, target_id)
+                _prior_scope(root, previous)
                 if continue_scope and standard_research(root) else None
             ),
             final_assembly=context.get("final_assembly") is True,
@@ -469,80 +464,82 @@ def _review_dependencies(root, proof_ref, target_id):
     return {"dependency_manifest": ref, **{f"dependency_file_{i}": path for i, path in enumerate(files)}}
 
 
-def _prior_scope(root, completed_refs, current_result, target_id):
-    """Use only the latest earlier whole review from this dispatch's committed history."""
+def _previous_candidate(root, context, round_index, target_id):
+    """Resolve one earlier, bound whole review for both scope and repair context."""
     turn = Path(work_ref(root))
-    for ref in reversed(completed_refs):
-        path = Path(ref)
-        if path.name != "agent_result.json" or path.parent.parent != turn or ref == current_result:
-            continue
-        result = _read_object(_resolve_file(root, ref, "completed_result_ref"))
-        if result.get("agent_id") != "prover" or result.get("status") != "SUCCEEDED":
-            continue
-        envelope_ref = str(path.parent / "verification/verification.json")
-        envelope = _resolve_optional_file(root, envelope_ref, "previous_verification_ref")
-        if envelope is None:
-            return None
-        checkpoint = _read_object(envelope)
-        if checkpoint.get("specialist_result_ref") != ref:
-            return None
-        try:
-            prior = resolve_verification(
-                root, checkpoint["verification"], candidate_ref=result["deliverable_ref"],
-                target_contract_id=target_id,
-            )
-        except ProofBindingError:
-            return None
-        audit = prior.get("auditor", {})
-        if (prior["status"] not in {"PASS", "FAILED"} or audit.get("contract_status") != "PASS"
-                or not isinstance(audit.get("target_complete"), bool) or not audit.get("answer_mode")):
-            return None
-        # Consecutive revisions keep comparing against the independently audited original.
-        if audit.get("scope_basis"):
-            return audit["scope_basis"]
-        if audit.get("authority") != "ProofContractAuditor":
-            return None
-        proof = prior["artifact_refs"]["proof"]
-        return {
-            "proof_ref": proof, "proof_digest": digest((root / proof).read_bytes()),
-            "auditor_ref": prior["artifact_refs"]["auditor"], "auditor_digest": digest(audit),
-        }
-    return None
-
-
-def _previous_candidate(
-    root: Path,
-    context: Mapping[str, Any],
-    *,
-    target_contract_id: str,
-) -> tuple[str, str, dict[str, Any]]:
-    """Read the explicit previous verification checkpoint for this target."""
-
-    ref = str(context.get("previous_verification_ref") or "")
-    if ref:
-        path = _resolve_optional_file(root, ref, "previous_verification_ref")
+    checkpoint = context.get("previous_verification_ref")
+    expected_result = None
+    # A research task between proof attempts can clear the direct predecessor.
+    # Only the most recent completed Prover is eligible in that case.
+    if not checkpoint:
+        for ref in reversed(context.get("completed_result_refs", ())):
+            path = Path(ref)
+            if path.name != "agent_result.json" or path.parent.parent != turn:
+                continue
+            if path.parent.name == f"round{round_index}":
+                continue
+            result = _read_object(_resolve_file(root, ref, "completed_result_ref"))
+            if result.get("agent_id") == "prover" and result.get("status") == "SUCCEEDED":
+                expected_result = ref
+                checkpoint = str(path.parent / "verification/verification.json")
+                break
+    if not checkpoint:
+        return {}
+    folder = Path(checkpoint).parent
+    number = folder.parent.name.removeprefix("round")
+    if (folder.parent.parent != turn or not number.isdecimal() or int(number) >= round_index
+            or Path(checkpoint) != turn / f"round{int(number)}" / "verification/verification.json"):
+        return {}
+    try:
+        path = _resolve_optional_file(root, checkpoint, "previous_verification_ref")
         if path is None:
-            return "", "", {}
-        value = _as_dict(_read_object(path).get("verification"))
-        report = read_verification_report(root, value["verification_ref"])
-        kernel_ref = report.get("kernel_ref")
-        kernel = _read_object(root / kernel_ref) if kernel_ref else {}
-        proof_id = _string(report.get("proof_id"))
-        proof_ref = _string(report.get("proof_ref"))
-        if (
-            report.get("target_contract_id") != target_contract_id
-            or kernel.get("stage_status") not in {"PASS", "MATH_FAIL"}
-            or not proof_id
-            or not proof_ref
-            or kernel.get("proof_id") != proof_id
-            or kernel.get("proof_ref") != proof_ref
-            or kernel.get("target_contract_id") != target_contract_id
+            return {}
+        envelope = _read_object(path)
+        owner = envelope.get("specialist_result_ref")
+        if (expected_result and owner != expected_result) or (
+            owner and owner != str(folder.parent / "agent_result.json")
         ):
-            return "", "", {}
-        prior_path = _resolve_optional_file(root, proof_ref, "previous_proof_ref")
-        if prior_path is not None:
-            return prior_path.read_text(encoding="utf-8"), proof_id, kernel
-    return "", "", {}
+            return {}
+        receipt = envelope["verification"]
+        if (receipt["status"] not in {"PASS", "FAILED"}
+                or receipt["verification_ref"] != str(folder / "verification_report.json")
+                or receipt["verification_binding_ref"] != str(folder / "verification_binding.json")):
+            return {}
+        report = read_verification_report(root, receipt["verification_ref"])
+        proof_ref = report["proof_ref"]
+        if not Path(proof_ref).is_relative_to(folder.parent):
+            return {}
+        if owner:
+            result = _read_object(_resolve_file(root, owner, "previous author"))
+            if (result.get("agent_id") != "prover" or result.get("status") != "SUCCEEDED"
+                    or result.get("deliverable_ref") != proof_ref):
+                return {}
+        prior = resolve_verification(
+            root, receipt, candidate_ref=proof_ref, target_contract_id=target_id,
+        )
+        prior["proof_text"] = _resolve_file(root, proof_ref, "previous proof").read_text(encoding="utf-8")
+        return prior
+    except (ProofBindingError, DirectorVerifierError, KeyError, OSError, ValueError, TypeError):
+        # Missing or inconsistent prior evidence cannot authorize a comparison.
+        return {}
+
+
+def _prior_scope(root, prior):
+    audit = prior.get("auditor", {})
+    if (audit.get("contract_status") != "PASS" or not isinstance(audit.get("target_complete"), bool)
+            or not audit.get("answer_mode")):
+        return None
+    # Scope follows the independently audited original. The mathematical gap
+    # follows the immediately preceding reviewed proof, which may be different.
+    if audit.get("scope_basis"):
+        return audit["scope_basis"]
+    if audit.get("authority") != "ProofContractAuditor":
+        return None
+    proof = prior["artifact_refs"]["proof"]
+    return {
+        "proof_ref": proof, "proof_digest": digest((root / proof).read_bytes()),
+        "auditor_ref": prior["artifact_refs"]["auditor"], "auditor_digest": digest(audit),
+    }
 
 
 def _ensure_proof_binding(

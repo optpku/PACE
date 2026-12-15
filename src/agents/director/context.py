@@ -10,6 +10,7 @@ from pace.artifacts.results import (
     FINDINGS_CATALOG_REF,
     FINDINGS_INDEX_REF,
     FINDINGS_STATE_REF,
+    finding_aliases,
     relocate_links,
 )
 from pace.artifacts.workspace import _write_json_atomic, current_turn, work_ref
@@ -25,7 +26,8 @@ from pace.contracts.research.memory import (
     public_file,
     read_json,
 )
-from pace.runtime.prompts import rci_local_handoff_template, scope_aware_dispatch, standard_workflow, standard_research
+from pace.runtime import research_graph
+from pace.runtime.prompts import shared_research, rci_local_handoff_template, scope_aware_dispatch, standard_workflow, standard_research
 
 
 def load_index(root):
@@ -205,6 +207,8 @@ def director_decision_inputs(
         for p in (root / work_ref(root)).glob("*/agent_result.json")
     )
     brief = research_brief(root, focused=focused, expand=expand, recent_refs=input_refs, index=index)
+    if shared_research(root):
+        brief += research_graph.brief(root, index)
     if framing_warning:
         brief += "\n" + framing_warning
     if standard and (root / FINDINGS_STATE_REF).is_file():
@@ -289,7 +293,7 @@ def _pin_finding_versions(root: Path, selected: list[str]) -> None:
         return
     findings = read_json(root, FINDINGS_STATE_REF)
     cited = set(selected)
-    cited.update(row["source_ref"] for row in findings["entries"] if row["ref"] in cited)
+    cited.update(row["source_ref"] for row in findings["entries"] if cited.intersection(finding_aliases(row)))
     for row in findings["publications"]:
         pair = (row["source_ref"], row["verification_ref"])
         if cited.intersection(pair):
@@ -307,6 +311,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
     index = load_index(root)
     check_binding(root, index["target"])
     ids = list(decision.obligation_ids) or ["target"]
+    research_graph.include_claims(root, index, ids)
     if any(i not in index["obligations"] for i in ids):
         raise ValueError("unknown task obligation")
     selected = list(input_refs)
@@ -548,6 +553,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
                 critic_notes[ref] = list(notes)
                 destination = selected if decision.agent_id == "rci" else archives
                 destination.extend(notes)
+    target_progress = None
     if decision.agent_id == "planner":
         from pace.orchestrator.memory import RESEARCH_INDEX_REF, research_progress
 
@@ -585,6 +591,14 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
     # Navigation is a frozen entry, not a reason to expand the complete archive.
     archives = list(dict.fromkeys(archives))
     required, bindings, aliases = [], [], {}
+    # Freeze private provenance alongside the assignment, never in the reading copy.
+    origins = {}
+    if (root / FINDINGS_STATE_REF).is_file():
+        origins = {
+            ref: [item["source_ref"], item["verification_ref"]]
+            for item in read_json(root, FINDINGS_STATE_REF)["entries"]
+            for ref in finding_aliases(item)
+        }
     for original in dict.fromkeys((*selected, *archives)):
         source = public_file(root, original)
         original_binding = owner_bindings.get(original) or binding(root, original)
@@ -603,6 +617,8 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
             ref = destination.relative_to(root).as_posix()
         row = binding(root, ref) if mutable else original_binding.copy()
         row["source_ref"] = original
+        if original in origins:
+            row["finding_origin"] = origins[original]
         bindings.append(row)
         aliases[original] = ref
         if original in selected:
@@ -649,7 +665,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
                         for key, row in index["obligations"].items())
                 and (prompt_root(root) / "finding_verifier/work_order_use.md").is_file()):
             route_context["application_scope_ref"] = assignment_ref
-    if decision.agent_id == "planner":
+    if target_progress is not None:
         route_context["target_progress"] = target_progress
         if decision.next_step_kind in ROUTE_UPDATES:
             route_context["change_refs"] = [
@@ -660,6 +676,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
         "schema_version": "research_context/v1",
         "assignment_ref": assignment_ref,
         "decision_hash": digest(decision.to_json()),
+        **({"decision_ref": director_context_ref or assignment_ref} if shared_research(root) else {}),
         **({"strengthening_base": base} if base else {}),
         **({"direct_progress": True}
            if decision.agent_id in {"research", "rci"} and (decision.next_step_kind in {"CONTINUE", "STRENGTHEN", "LOCAL_REVIEW"}
@@ -729,7 +746,9 @@ def validate_research_delivery(
     from pace.agents.reporter import restore_reporter_delivery
 
     result_ref = str(folder / "agent_result.json")
-    restore_reporter_delivery(root, result_ref)
+    handoff = restore_reporter_delivery(root, result_ref)
+    if shared_research(root):
+        payload["graph_summary"] = handoff["payload"]["summary"].strip()[:700]
     payload["reporter_ref"] = str(folder / "reporter_result.json")
     if "review_obligation_ids" in frozen:
         payload["review_obligation_ids"] = frozen["review_obligation_ids"]

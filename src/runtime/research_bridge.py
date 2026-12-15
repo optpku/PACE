@@ -30,7 +30,7 @@ def bridge(view, specs):
                     params = request["params"]
                     if request["method"] != "tools/call" or params["name"] not in catalog:
                         raise ValueError("tool unavailable in this role")
-                    value = view.execute(params["name"], params.get("arguments", {}))
+                    value = view.execute(params["name"], params.get("arguments", {}), operation_id=str(request["id"]))
                     response = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}]}
             except Exception as exc:
                 response = {"isError": True, "content": [{"type": "text", "text": str(exc)[:800]}]}

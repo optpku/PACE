@@ -90,6 +90,10 @@ def binding(root: Path, ref: str, *, kind="MATHEMATICAL_SOURCE") -> dict:
         "sha256": digest(public_file(root, ref).read_bytes()),
         "kind": kind,
     }
+    # This snapshot is committed by the Host before a batch is reserved.
+    # Its round directory may subsequently hold a still-running author task.
+    if re.fullmatch(r"work/turn\d+/round\d+/progress_snapshot\.json", ref):
+        return row
     for parent in (root / ref).parents:
         if parent == root:
             break
@@ -289,14 +293,16 @@ def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="",
             errors.append({"json_pointer": "/change_ref", "message": f"Use the assigned Planner manuscript {route_ref}."})
     changes = []
     rows = data.get("obligations")
-    if initial_target and route_ref and branch_id and not registered and isinstance(rows, list):
+    if not isinstance(rows, list):
+        rows = []
+    if initial_target and route_ref and branch_id and not registered:
         group = _initial_route_group(rows, route_ref, branch_id)
         if group:
             index = next(i for i, row in enumerate(rows) if row["id"] == "target")
             rows[index] = group
             changes.append({"json_pointer": f"/obligations/{index}", "before": "target",
                             "after": group["id"], "kind": group["kind"], "parent_ids": ["target"]})
-    for index, row in enumerate(rows if isinstance(rows, list) else ()):
+    for index, row in enumerate(rows):
         if not isinstance(row, dict):
             continue
         if row.get("id") == "target":
@@ -337,13 +343,13 @@ def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="",
             value = row.get(key)
             if not isinstance(value, str) or "#" not in value:
                 continue
+            file_ref, _, fragment = value.partition("#")
             # A literal filename containing # takes precedence over URL syntax.
             try:
                 public_file(root, value)
                 continue
             except ValueError:
                 pass
-            file_ref, fragment = value.split("#", 1)
             locator = "#" + fragment
             try:
                 source = public_file(root, file_ref)
@@ -896,6 +902,8 @@ def application_source_error(ref: str, *, commissioned: bool = False) -> str:
     if is_rci_critic_material(ref):
         return "RCI Critic material cannot be an application argument or premise"
     path = Path(ref)
+    if path.match("work/turn*/questions/g-*.md") or path.match("work/turn*/events.jsonl"):
+        return "a research question or discussion cannot serve as an argument or premise"
     if commissioned and path.parent.name.removeprefix("round").isdigit() and path.name in {
         "progress_snapshot.json", "director_decision.json", "research_delta.json", "reporter_result.json",
         "reporter_request.json", "route_relations.json", "memory_commit.json",

@@ -1,7 +1,8 @@
 # Calling Prover
 
-Use the whole-target decision in the Director task for the first interim
-manuscript and for later ones. With proof budget left, keep a known uncovered
+When DIRECT_PROOF is offered, Prover can derive a complete solution directly
+from the statement. Describe the proposed shortcut and its hardest case.
+For later assembly follow the Director task. With proof budget left, keep a known uncovered
 case, a scope comparison, or a proposed connection in a local work order.
 Identify the strongest conclusion presently supported and what the next proof
 could change about its assumptions, rate, domain or output. A matching pair

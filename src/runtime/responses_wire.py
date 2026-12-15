@@ -7,6 +7,21 @@ import json
 from pace.runtime.chat_http import HTTPAttemptError
 
 
+_TRANSIENT_FAILURE_CODES = {
+    "server_error", "rate_limit_exceeded", "timeout", "overloaded",
+    "service_unavailable", "internal_error",
+    "upstream_error", "upstream_stream_read_error", "api_error", "bad_gateway", "gateway_timeout",
+    "temporarily_unavailable", "overloaded_error", "connection_error",
+    "connection_reset", "request_timeout",
+}
+_AMBIGUOUS_FAILURE_CODES = {"", "unknown", "unknown_error"}
+_PERMANENT_FAILURE_TYPES = {
+    "invalid_request_error", "invalid_request", "invalid_argument", "bad_request",
+    "authentication_error", "authorization_error", "permission_error", "permission_denied",
+    "content_filter", "content_policy_violation", "refusal", "insufficient_quota",
+}
+
+
 def payload(model, effort, messages, tools):
     items = []
     for msg in messages:
@@ -16,7 +31,12 @@ def payload(model, effort, messages, tools):
                           "output": msg["content"]})
         elif role == "assistant" and msg.get("response_items"):
             # Replay opaque reasoning and preserve interleaved calls and message phases.
-            items.extend(msg["response_items"])
+            # Some gateways add an output-only `synthetic` marker to messages.
+            # Replaying it causes a deterministic input validation error. Filter
+            # that extension on the wire, leaving the saved response untouched.
+            items.extend({k: v for k, v in item.items() if k != "synthetic"}
+                         if item.get("type") == "message" else item
+                         for item in msg["response_items"])
         else:
             if msg.get("content"):
                 items.append({"role": role, "content": msg["content"]})
@@ -97,12 +117,34 @@ def read_stream(chunks):
             index = event.get("output_index", 0)
             if kind in {"error", "response.failed", "response.incomplete"}:
                 failure = event.get("response") or event
-                cause = failure.get("error") or failure.get("incomplete_details") or failure
-                code = cause.get("code") or cause.get("reason")
-                transient = code in {"server_error", "rate_limit_exceeded", "timeout", "overloaded",
-                                     "service_unavailable", "internal_error"}
-                raise HTTPAttemptError(f"Responses stream {kind} ({code if transient else 'rejected or incomplete'})",
-                                       transient)
+                cause = failure.get("error") or failure.get("incomplete_details")
+                if not isinstance(cause, dict):
+                    # The envelope's type describes a response, not an error.
+                    # Some gateways put only a code/message on that envelope.
+                    cause = {k: failure[k] for k in ("code", "reason", "message") if k in failure}
+                code = str(cause.get("code") or cause.get("reason") or "").strip().lower()
+                error_type = str(cause.get("type") or "").strip().lower()
+                # Some gateways terminate an HTTP 200 stream without an error
+                # code. Replay the saved request within the existing retry budget.
+                ambiguous_failure = (
+                    kind in {"error", "response.failed"}
+                    and code in _AMBIGUOUS_FAILURE_CODES
+                    and error_type not in _PERMANENT_FAILURE_TYPES
+                )
+                transient = (
+                    kind != "response.incomplete" and error_type not in _PERMANENT_FAILURE_TYPES
+                    and (code in _TRANSIENT_FAILURE_CODES or ambiguous_failure)
+                )
+                reason = code or error_type or "unspecified_failure"
+                details = {"event_type": kind, "error": {
+                    k: str(cause[k])[:1500] for k in ("code", "reason", "type", "message", "param")
+                    if cause.get(k) is not None
+                }}
+                raise HTTPAttemptError(
+                    f"Responses stream {kind} ({reason})", transient,
+                    body=json.dumps(details, ensure_ascii=False),
+                    retry_reason="responses_stream_failed" if transient else "",
+                )
             if kind in {"response.output_item.added", "response.output_item.done"}:
                 items[index] = event["item"]
             elif kind in {"response.function_call_arguments.delta", "response.function_call_arguments.done"}:

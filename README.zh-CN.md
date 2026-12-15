@@ -17,7 +17,9 @@ PACE 面向**开放数学猜想**开展研究，也可以为给定命题撰写�
 
 在 `run` 或 `continue` 中省略 `--mode`，PACE 会根据本次问题选择模式。无法确定能否直接证明时，选择 `research`。两种模式都由模型独立审查自然语言论证。`standard` 和 `weak` 是另行设置的[提示词版本](docs/configuration.md#packaged-resource-defaults)。
 
-在 `codex` 分支，Director 可在并发名额空出时补派独立任务。研究者也能在推导过程中[请求局部审查](docs/configuration.md#research-scheduling-and-independent-feedback)。整题仍需独立验证。
+新建的 `standard` 研究任务由 Director 在[共享研究图谱](docs/user-guide.md#research-memory-and-task-context)上提出方法并分派子问题。研究者可以在推导过程中交流发现、提出异议。`weak` 和旧断点沿用各自原有的规划流程。
+
+Director 可在并发名额空出时补派独立任务。研究者也能在推导过程中[请求局部审查](docs/configuration.md#research-scheduling-and-independent-feedback)。整题仍需独立验证。
 
 <details>
 <summary>查看研究流程图</summary>
@@ -31,7 +33,7 @@ PACE 面向**开放数学猜想**开展研究，也可以为给定命题撰写�
 在 macOS、Linux 或 WSL 上使用 **Python 3.11+**，用 Bash 运行以下命令。
 
 ```bash
-git clone --branch codex https://github.com/optpku/PACE.git
+git clone https://github.com/optpku/PACE.git
 cd PACE
 python3 -m venv .venv
 source .venv/bin/activate
@@ -85,7 +87,7 @@ pace continue --run-dir outputs/even-square --message followup.md \
 | 要查看的内容 | 问题目录内的路径或生成命令 |
 |---|---|
 | 本轮结论与验证记录 | `work/turnNNN/final_report.json` 及其中的 `artifact_refs` |
-| 跨轮保存的已验证结果 | `results/findings/catalog.md` 和 `results/findings/archive.md` |
+| 精选成果与证明 | `results/findings/results-library.md` 和 `results/findings/manuscripts/catalog.md` |
 | Markdown 报告 | `pace outline` → `pace report` → `results/research_report.md` |
 | 论文 | `pace paper-outline` → `pace paper` → `results/paper/main.tex`，编译成功后生成 `main.pdf` |
 

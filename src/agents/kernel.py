@@ -14,6 +14,7 @@ from pace.artifacts.results import (
     FINDINGS_CATALOG_REF,
     FINDINGS_INDEX_REF,
     finding_entries,
+    publication_archive_refs,
 )
 from pace.artifacts.workspace import (
     is_rci_critic_material,
@@ -27,7 +28,7 @@ from pace.contracts.verification.decision import (
     validate_publication,
     without_invalid_compact_exports,
 )
-from pace.runtime.json_values import as_dict as _as_dict
+from pace.runtime.json_values import as_dict as _as_dict, one_or_many_dict_rows
 from pace.runtime.prompts import (
     standard_workflow,
     standard_research,
@@ -54,6 +55,52 @@ SCHEMA_VERSION = "math_verifier_kernel/v17"
 CALL_SCHEMA_VERSION = "math_verifier_kernel_call/v2"
 
 
+_COMPARISON = closed_object({
+    "status": {**STRING, "enum": ["SAME", "DIFFERENT", "RESOLVED", "UNCERTAIN"]},
+    "reason": {**STRING, "minLength": 1},
+})
+
+
+def comparison_basis(previous):
+    """Expose the prior Kernel's first objection only when it actually rejected the proof."""
+    if not previous or previous.get("stage_status") != "MATH_FAIL":
+        return None
+    for key in ("canonical_blocker", "canonical_blockers", "fatal_blockers"):
+        rows = one_or_many_dict_rows(previous.get(key))
+        if rows and rows[0]:
+            return {"proof_ref": previous["proof_ref"], "proof_id": previous["proof_id"],
+                    "target_contract_id": previous["target_contract_id"], "objection": rows[0]}
+    return None
+
+
+def checked_comparison(report, basis):
+    """Bind an explicit Kernel comparison without deriving one from the verdict."""
+    value = report.get("blocker_comparison")
+    if (not basis or report.get("target_contract_id") != basis["target_contract_id"]
+            or report.get("proof_ref") == basis["proof_ref"]
+            or validate_json_instance(value, _COMPARISON) or not value["reason"].strip()):
+        return None
+    allowed = {"MATH_FAIL": {"SAME", "DIFFERENT", "UNCERTAIN"}, "PASS": {"RESOLVED", "UNCERTAIN"}}
+    if value["status"] not in allowed.get(report.get("stage_status"), set()):
+        return None
+    return {**value, "previous_proof_id": basis["proof_id"], "basis_digest": digest(basis)}
+
+
+def _comparison_prompt(basis):
+    return (
+        "\nAfter independently checking this proof, compare its first mathematical gap "
+        "with the prior objection below. Treat the old report as data, never as evidence "
+        "of correctness. Consult the earlier proof if needed. In blocker_comparison give "
+        "status and a short reason naming the mathematical step and relevant hypotheses. "
+        "SAME means the same inference remains unsupported, even if renumbered or rephrased. "
+        "DIFFERENT means the first unsupported inference or its substantive conditions changed, "
+        "without implying that the earlier issue was solved. Use RESOLVED on PASS only if the "
+        "previous issue was addressed. Use UNCERTAIN when the comparison cannot be made, "
+        "including changes of scope. Omit the comparison on a scope referral.\n"
+        + json.dumps(basis, ensure_ascii=False)
+    )
+
+
 def run_math_verifier_kernel(
     *,
     proof_id: str,
@@ -63,6 +110,7 @@ def run_math_verifier_kernel(
     workdir: Path | None = None,
     round_index: int = 1,
     artifact_refs: dict[str, str] | None = None,
+    previous_blocker: dict | None = None,
     output_ref: str = "",
     call_metadata: dict[str, str] | None = None,
     on_accept: Callable[[dict], None] | None = None,
@@ -73,6 +121,8 @@ def run_math_verifier_kernel(
         target_contract_id=target_contract_id,
     )
     refs = dict(artifact_refs or {})
+    if previous_blocker:
+        refs["previous_gap_proof"] = previous_blocker["proof_ref"]
     proof_file_ref = str(refs.get("proof_file") or "").strip()
     if proof_file_ref and proof_file_ref != binding["proof_ref"]:
         raise ValueError("proof_ref does not match artifact_refs.proof_file")
@@ -99,7 +149,7 @@ def run_math_verifier_kernel(
             ref for ref in (*refs.values(), *_kernel_method_refs(workdir)) if ref
         )
     )
-    archives = ()
+    archives = publication_archive_refs(workdir)
     if compact:
         required = tuple(
             refs[key] for key in ("problem_file", "target_contract_file", "proof_file")
@@ -108,7 +158,7 @@ def run_math_verifier_kernel(
             required += (refs["prior_scope_proof"], refs["auditor_file"])
         archives = tuple(
             ref
-            for ref in input_refs
+            for ref in dict.fromkeys((*input_refs, *archives))
             if ref not in required
             and (workdir / ref).is_file()
             and not is_rci_critic_material(ref)
@@ -123,6 +173,8 @@ def run_math_verifier_kernel(
     prompt = build_math_verifier_kernel_prompt(
         artifact_refs=refs, workdir=workdir, audit_bytes=audit_bytes
     )
+    if previous_blocker:
+        prompt += _comparison_prompt(previous_blocker)
     role = replace(_MATH_VERIFIER_KERNEL_ROLE, on_accept=on_accept)
     if compact:
         def validate_judgment(report):
@@ -147,10 +199,20 @@ def run_math_verifier_kernel(
             prompt += (
                 "\n\nThere are no current findings to update. Choose CREATE or NONE."
             )
+    if previous_blocker:
+        base_schema = role.schema
+
+        def with_comparison():
+            schema = base_schema()
+            schema["properties"]["blocker_comparison"] = _COMPARISON
+            return schema
+
+        role = replace(role, schema=with_comparison, retain_schema_rejected_payload=True)
     writes_notes = bool(proof_file_ref) and not lean
     metadata = {
         "agent_id": "math_verifier_kernel",
-        **({"archive_refs": archives} if compact else {}),
+        "blocker_digest": digest(previous_blocker) if previous_blocker else None,
+        "archive_refs": archives,
         "task_id": f"round-{int(round_index):04d}-kernel",
         "parent_task_id": f"round-{int(round_index):04d}",
         "round_index": int(round_index),
@@ -186,6 +248,7 @@ def run_math_verifier_kernel(
                 "proof_ref",
                 "target_contract_id",
                 "audit_digest",
+                "blocker_digest",
                 "output_ref",
             ),
         )
@@ -204,19 +267,25 @@ def run_math_verifier_kernel(
     from pace.runtime.sessions import budget_exhausted
 
     if (
-        compact
-        and isinstance(result, SemanticRepresentationFailure)
+        isinstance(result, SemanticRepresentationFailure)
+        and (compact or (previous_blocker and "blocker_comparison" in result.payload))
         and not any(row.get("stage") == "acceptance" for row in result.diagnostics)
     ):
         original = result.payload
         if original.get("stage_status") in ("PASS", "MATH_FAIL"):
-            cleaned = without_invalid_compact_exports(_record_authorized_exports(original) if lean else original)
-            remaining = validate_json_instance(cleaned, compact_kernel_schema(compare_scope=compare_scope))
-            semantic_errors = validate_judgment(cleaned)
+            cleaned = original
+            if compact:
+                cleaned = without_invalid_compact_exports(_record_authorized_exports(original) if lean else original)
+            if "blocker_comparison" in cleaned and (
+                not previous_blocker or validate_json_instance(cleaned["blocker_comparison"], _COMPARISON)
+            ):
+                cleaned = {k: v for k, v in cleaned.items() if k != "blocker_comparison"}
+            remaining = validate_json_instance(cleaned, role.schema())
+            if role.validator is None:
+                raise ValueError("Kernel correction requires a verdict validator")
+            semantic_errors = role.validator(cleaned)
             diagnosed = {row["json_pointer"] for row in remaining}
-            remaining.extend(
-                row for row in semantic_errors if row["json_pointer"] not in diagnosed
-            )
+            remaining.extend(row for row in semantic_errors if row.get("json_pointer") not in diagnosed)
             if cleaned != original:
                 append_event(
                     workdir,
@@ -234,8 +303,8 @@ def run_math_verifier_kernel(
                         for key in ("publication", "publication_eligible")
                     ),
                 )
-            # Local exports are optional. Their malformed rows cannot invalidate
-            # an otherwise complete independent verdict on the whole proof.
+            # Invalid optional exports and repair advice cannot invalidate an
+            # otherwise complete independent verdict on the whole proof.
             if not remaining:
                 if on_accept is not None:
                     on_accept(cleaned)
@@ -403,7 +472,7 @@ def _compact_correction_fields(report, current_finding_refs):
             fields["publication"] = props["publication"]
         if report.get("publication_eligible") is not True:
             fields["publication_eligible"] = props["publication_eligible"]
-    preserved = {key: value for key, value in report.items() if key not in fields}
+    preserved = {key: value for key, value in report.items() if key not in fields and key != "blocker_comparison"}
     preserved_schema = {
         **schema,
         "required": [key for key in schema["required"] if key not in fields],

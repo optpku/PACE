@@ -12,3 +12,13 @@ take file paths; use `list_files` to discover permitted files in a directory.
 Route obligations may use separate `statement_locator` and `scope_locator`
 fields containing `#existing-anchor`; their `statement_ref` and `scope_ref`
 remain plain file paths. Never edit a manuscript to fix a control-file reference.
+
+For a mathematical manuscript, use a descriptive title and a short `## Result`
+(or `## 结论`) giving the exact statement, quantifiers, hypotheses and scope
+before the proof. An optional `<!-- topic: … -->` names a mathematical subject.
+Use `## Open problem` (or `## 待证命题`) only for the precise remaining assertion.
+Keep proof details out of both sections. Define every necessary term and state
+any borrowed premise at its point of use. A reader must be able to detach
+the manuscript from the run. Put local citations required for review in a
+separate final `## Internal sources` section, never in place of mathematics.
+Do not refer to files, review status, rounds or agents in the mathematical text.

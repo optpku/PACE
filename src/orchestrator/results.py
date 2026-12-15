@@ -8,43 +8,29 @@ import os
 from pathlib import Path
 from typing import Any
 
+from pace.artifacts.library import refresh_library
 from pace.artifacts.results import (
     FINDINGS_ARCHIVE_REF,
-    FINDINGS_CATALOG_REF,
-    FINDINGS_INDEX_REF,
     FINDINGS_STATE_REF,
     _read_state,
     committed_finding_refs,
-    finding_entries,
+    publish_finding,
 )
-from pace.artifacts.results import publish_finding as persist_finding
 from pace.artifacts.workspace import RunWorkspace, _write_text_atomic, work_ref
 
 logger = logging.getLogger(__name__)
 
 
-def _finding_link(root: Path, row: dict, document: Path) -> str:
-    with (root / row["ref"]).open(encoding="utf-8") as manuscript:
-        title = next(
-            (line[2:].strip() for line in manuscript if line.startswith("# ")), ""
-        )
-    label = row["finding_id"] + (f" · {title}" if title else "")
-    link = Path(os.path.relpath(root / row["ref"], document.parent)).as_posix()
-    return f"- [{label}]({link})"
-
-
-def refresh_findings_indexes(workdir: Path, *, incremental: bool = False) -> None:
-    """Refresh current entries and immutable sources without replacing editorial navigation."""
+def refresh_findings_indexes(workdir: Path, *, incremental: bool = False, terminal=None, reporter_llm=None) -> list[str]:
+    """Regenerate the detachable library separately from private provenance."""
     root = Path(workdir)
     ledger = root / FINDINGS_STATE_REF
     document = root / FINDINGS_ARCHIVE_REF
-    catalog = root / FINDINGS_CATALOG_REF
-    index = root / FINDINGS_INDEX_REF
-    # The archive is written last; its age is only a navigation cache hint.
-    if (incremental and document.is_file() and catalog.is_file() and index.is_file()
-            and document.stat().st_mtime_ns > ledger.stat().st_mtime_ns):
-        return
     state = _read_state(ledger, {"entries": [], "publications": []})
+    reader_refs = refresh_library(root, state, terminal=terminal, reporter_llm=reporter_llm)
+    if (incremental and document.is_file() and ledger.is_file()
+            and document.stat().st_mtime_ns > ledger.stat().st_mtime_ns):
+        return reader_refs
     lines = [
         "# 核验原稿档案",
         "",
@@ -71,32 +57,15 @@ def refresh_findings_indexes(workdir: Path, *, incremental: bool = False) -> Non
             ).as_posix()
             lines.append(f"- [{label}{title}]({original}) · [核验记录]({verification})")
         lines.append("")
-    rows = [_finding_link(root, row, catalog) for row in state["entries"] if (root / row["ref"]).is_file()]
-    contents = "# 当前成果条目\n\n" + "\n".join(rows or ["尚无独立成果。"]) + "\n"
-    if not incremental or not catalog.is_file() or catalog.read_text(encoding="utf-8") != contents:
-        _write_text_atomic(catalog, contents)
-    if not index.is_file():
-        _write_text_atomic(
-            index,
-            "# 研究成果\n\n每个编号表示一项持续完善的数学结果。"
-            "主题说明与适用范围可在此整理，发布新稿不会覆盖本页。\n\n"
-            "- [当前成果条目](catalog.md)\n- [核验原稿档案](archive.md)\n",
-        )
     _write_text_atomic(document, "\n".join(lines).rstrip() + "\n")
-
-
-def publish_finding(workdir: Path, **kwargs) -> str:
-    ref = persist_finding(workdir, **kwargs)
-    refresh_findings_indexes(workdir)
-    return ref
+    return reader_refs
 
 
 def publish_stage_findings(
-    *, workdir: Path, completed_result_refs, accepted_candidate_refs: tuple[str, ...] = ()
+    *, workdir: Path, completed_result_refs, accepted_candidate_refs: tuple[str, ...] = (), reporter_llm=None
 ) -> None:
     """Publish only the receipts already delivered by independent turn-level checks."""
     from pace.contracts.research.memory import check_finding_record
-    from pace.runtime.prompts import standard_research
     from pace.orchestrator.memory import (
         refresh_application_memory,
         refresh_memory_index,
@@ -106,8 +75,6 @@ def publish_stage_findings(
     root = Path(workdir)
     # Commit verdicts individually. Rebuild navigation once after the batch so
     # a later task can cite an increment without commissioning a cumulative draft.
-    batch_indexes = standard_research(root)
-    publish = persist_finding if batch_indexes else publish_finding
     has_review = False
     for result_ref in dict.fromkeys(completed_result_refs):
         if Path(result_ref).name != "agent_result.json":
@@ -130,7 +97,7 @@ def publish_stage_findings(
             if verdict["status"] != "PASS" or receipt["specialist_result_ref"] != result_ref:
                 raise ValueError("candidate publication requires its own accepted verification")
             has_review = True
-            publish(
+            publish_finding(
                 root, source_ref=candidate,
                 verification_ref=verdict["artifact_refs"]["verification"],
                 round_index=receipt["round_index"], publication=verdict["kernel"]["publication"],
@@ -149,21 +116,21 @@ def publish_stage_findings(
             if record["verdict"].get("stage_status") == "PASS":
                 assignment = json.loads((folder / "assignment/task.json").read_text())
                 has_review = True
-                publish(
+                publish_finding(
                     root,
                     source_ref=draft.relative_to(root).as_posix(),
                     verification_ref=receipt.relative_to(root).as_posix(),
                     round_index=assignment["round_index"],
                     publication=record["verdict"]["publication"],
                 )
-    if batch_indexes and has_review:
-        refresh_findings_indexes(root, incremental=True)
     refresh_application_memory(root)
+    if has_review or (root / work_ref(root, "state/consultations")).is_dir():
+        refresh_findings_indexes(root, incremental=True, reporter_llm=reporter_llm)
     update_research_costs(root)
     refresh_memory_index(root)
 
 
-def publish_terminal_report(ws: RunWorkspace, report: dict[str, Any]) -> dict[str, Any]:
+def publish_terminal_report(ws: RunWorkspace, report: dict[str, Any], *, reporter_llm=None) -> dict[str, Any]:
     """Publish terminal authority and retain cumulative verified findings."""
     refs = report["artifact_refs"]
     if report.get("operational_reason_code") == "finding_publication_incomplete":
@@ -178,6 +145,7 @@ def publish_terminal_report(ws: RunWorkspace, report: dict[str, Any]) -> dict[st
         if report.get("execution_mode") == "research"
         else "NO_PUBLICATION"
     )
+    refs["findings"] = []
     if report["result"] == "PASS":
         try:
             from pace.contracts.proof.binding import resolve_verification_binding
@@ -208,6 +176,7 @@ def publish_terminal_report(ws: RunWorkspace, report: dict[str, Any]) -> dict[st
                 ),
                 publication=resolved["kernel"]["publication"],
             )
+            refs["findings"] = refresh_findings_indexes(ws.root, terminal=report, reporter_llm=reporter_llm)
             report["publication_status"] = (
                 "PUBLISHED" if published_ref else "NO_PUBLICATION"
             )
@@ -220,7 +189,12 @@ def publish_terminal_report(ws: RunWorkspace, report: dict[str, Any]) -> dict[st
             )
             report["finding_publication_diagnostics"] = [str(exc)]
             logger.warning("Verified final finding publication failed", exc_info=True)
-    refs["findings"] = [row["ref"] for row in finding_entries(ws.root)]
+    elif report.get("run_status", "completed") == "completed" and (
+        (ws.root / FINDINGS_STATE_REF).is_file() or (ws.root / work_ref(ws.root, "state/consultations")).is_dir()
+    ):
+        refs["findings"] = refresh_findings_indexes(
+            ws.root, incremental=True, terminal=report, reporter_llm=reporter_llm,
+        )
     from pace.contracts.research.memory import enabled
 
     if enabled(ws.root) and ws.path("memory/research_index.json").is_file():

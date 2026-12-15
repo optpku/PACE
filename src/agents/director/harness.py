@@ -33,6 +33,7 @@ from pace.runtime.profiling import ProfileRecorder
 from pace.runtime.prompts import (
     materialize_run_resources,
     prompt_root,
+    shared_research_snapshot,
     validate_resource_snapshot,
 )
 from pace.runtime.semantic import StructuredSemanticResult
@@ -72,8 +73,8 @@ class DirectorHarness:
         self.config = config
         self.initialize_memory = initialize_memory
         self.commit_memory = commit_memory
-        self.commit_results = commit_results
-        self.publish_terminal = publish_terminal
+        self.commit_results = partial(commit_results, reporter_llm=self._llm)
+        self.publish_terminal = partial(publish_terminal, reporter_llm=self._llm)
         self._core_llm_instance: Any | None = None
         self._director_llm_instance: Any | None = None
         self._survey_llm_instance: Any | None = None
@@ -575,6 +576,7 @@ class DirectorHarness:
             result = run_global_director(
                 llm=self._director_llm(),
                 max_parallel_agents=kwargs.get("refill_capacity", self.config.max_parallel_agents),
+                refill=bool(refill),
                 workdir=ws.root,
                 target_contract_id=target_contract_id,
                 input_refs=kwargs.get("input_refs") or (),
@@ -754,6 +756,8 @@ def prepare_agent_environments(workdir: Path, *, mode: str | None) -> None:
         ("WEB_REPORTER", web_reporter),
     )
     for role, module in ordinary:
+        if role == "PLANNER" and shared_research_snapshot(workdir):
+            continue
         prepare_role_environment(
             workdir,
             role,

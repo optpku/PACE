@@ -56,7 +56,7 @@ class ProofBindingError(ValueError):
         super().__init__(message)
 
 
-def load_active_target(root: Path) -> dict[str, Any]:
+def load_active_target(root: Path, *, turn_id: str | None = None) -> dict[str, Any]:
     """Load the one canonical target contract for a run.
 
     ``target_contract.json`` is the only source of the active target identity.
@@ -64,15 +64,17 @@ def load_active_target(root: Path) -> dict[str, Any]:
     used to create a replacement target or to fill an absent id.
     """
 
+    if turn_id is not None and not (turn_id.startswith("turn") and turn_id[4:].isdigit()):
+        raise ProofBindingError("invalid target turn", code=REF_MISMATCH)
     root_path = Path(root).resolve()
-    target_path = root_path / work_ref(root, "input/target_contract.json")
+    target_path = root_path / work_ref(root, "input/target_contract.json", turn_id=turn_id)
     if path_has_symlink_component(root_path, target_path):
         raise ProofBindingError(
             "canonical target contract must not contain a symlink",
             code=REF_MISMATCH,
         )
     value = _read_object(target_path, "canonical target contract")
-    problem_path = root_path / work_ref(root, "input/problem.md")
+    problem_path = root_path / work_ref(root, "input/problem.md", turn_id=turn_id)
     if path_has_symlink_component(root_path, problem_path):
         raise ProofBindingError(
             "canonical problem statement must not contain a symlink",
@@ -186,10 +188,11 @@ def resolve_proof_binding(
     proof_manifest_ref: str,
     proof_id: str,
     proof_ref: str,
+    turn_id: str | None = None,
 ) -> dict[str, Any]:
     """Read the explicitly named manifest and bind it to the literal target."""
 
-    target = load_active_target(root)
+    target = load_active_target(root, turn_id=turn_id)
     manifest = _read_object(
         _resolve_relative_path(root, proof_manifest_ref, "proof_manifest_ref"),
         "proof manifest",
@@ -198,7 +201,7 @@ def resolve_proof_binding(
         ("proof_id", proof_id),
         ("proof_ref", proof_ref),
         ("target_contract_id", target["contract_id"]),
-        ("target_contract_ref", work_ref(root, "input/target_contract.json")),
+        ("target_contract_ref", work_ref(root, "input/target_contract.json", turn_id=turn_id)),
     ):
         if not expected or manifest.get(field) != expected:
             raise ProofBindingError(
@@ -221,6 +224,7 @@ def resolve_verification_binding(
     proof_ref: str = "",
     target_contract_id: str = "",
     verification_ref: str = "",
+    turn_id: str | None = None,
 ) -> dict[str, Any]:
     """Use one persisted identity and acceptance check in every lifecycle phase."""
 
@@ -231,7 +235,7 @@ def resolve_verification_binding(
         "verification binding",
     )
     if binding.get("target_contract_ref") != work_ref(
-        root, "input/target_contract.json"
+        root, "input/target_contract.json", turn_id=turn_id
     ):
         raise ProofBindingError(
             "verification binding target_contract_ref is not canonical",
@@ -253,6 +257,7 @@ def resolve_verification_binding(
         proof_manifest_ref=binding["proof_manifest_ref"],
         proof_id=binding["proof_id"],
         proof_ref=binding["proof_ref"],
+        turn_id=turn_id,
     )
     if binding.get("target_contract_id") != manifest["target_contract_id"]:
         raise ProofBindingError(
@@ -357,7 +362,7 @@ def resolve_verification_binding(
     )
     frozen = _read_object(
         _resolve_relative_path(
-            root, binding.get("verification_inputs_ref"), "verification_inputs_ref"
+            root, binding.get("verification_inputs_ref", ""), "verification_inputs_ref"
         ),
         "verification input snapshot",
     )
@@ -368,7 +373,7 @@ def resolve_verification_binding(
         frozen.get("proof_id") != binding["proof_id"]
         or frozen.get("proof_ref") != binding["proof_ref"]
         or frozen.get("proof_text") != proof_text
-        or frozen.get("target") != load_active_target(root)
+        or frozen.get("target") != load_active_target(root, turn_id=turn_id)
         or frozen.get("authority") != source
     ):
         raise ProofBindingError(

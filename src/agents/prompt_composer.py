@@ -182,7 +182,7 @@ __all__ = [
 ]
 
 
-def render_role_task(name: str, *, workdir: Path, **values: object) -> str:
+def render_role_task(name: str, *, workdir: Path, **values: Any) -> str:
     """Keep current template bindings in the task; Codex loads fixed AGENTS.md."""
     render_prompt_template(name, workdir=workdir, **values)
     return "\n\n".join(
@@ -246,7 +246,7 @@ def compose_instructions(
         from pace.runtime.prompts import project_skill_paths
 
         project, paths = project_skill_paths(Path(workdir).resolve())
-        if paths:
+        if project is not None and paths:
             instructions += render_prompt_template(
                 "shared/project_skills.md",
                 workdir=workdir,
@@ -277,7 +277,9 @@ def specialist_instructions(
         )
     if shared:
         refs.extend(("shared/transport.md", mode_ref, "shared/output/files.md"))
-        if role not in {"WHOLE_PROVER", "DIRECTOR_LED_FRAMER"} or not standard_research(workdir):
+        on_demand = (role in {"WHOLE_PROVER", "DIRECTOR_LED_FRAMER"} and standard_research(workdir)
+                     or role == "PLANNER" and compact_planner(workdir, "planner"))
+        if not on_demand:
             refs.extend(("shared/findings_identity.md", "shared/output/findings.md", "shared/output/memory.md"))
     return compose_instructions(
         workdir=workdir,
@@ -286,6 +288,12 @@ def specialist_instructions(
         refs=(*refs, *extra_refs),
         project_skills=project_skills,
     )
+
+
+def compact_planner(workdir: Path, agent: str) -> bool:
+    """Keep the original prompt format for earlier frozen work orders."""
+    return (agent == "planner" and standard_research(workdir)
+            and (prompt_root(workdir) / "planner/task.md").is_file())
 
 
 def build_specialist_assembly(
@@ -315,7 +323,8 @@ def build_specialist_assembly(
     )
     inputs = (*decision.input_refs, *extra_inputs)
     catalog = skill_index_ref(workdir)
-    discovery_only = decision.agent_id == "research" and standard_research(workdir)
+    short_plan = compact_planner(workdir, decision.agent_id)
+    discovery_only = short_plan or (decision.agent_id == "research" and standard_research(workdir))
     methods = (catalog,) if catalog and not discovery_only else ()
     if discovery_only and catalog:
         inputs = tuple(ref for ref in inputs if ref != catalog)
@@ -326,7 +335,7 @@ def build_specialist_assembly(
             mode_ref,
             "shared/transport.md",
             "shared/output/files.md",
-            *(() if single_output else ("shared/findings_identity.md", "shared/output/findings.md")),
+            *(() if single_output or short_plan else ("shared/findings_identity.md", "shared/output/findings.md")),
             *extra_refs,
         )
     )
@@ -348,7 +357,7 @@ def build_specialist_assembly(
         ),
         required_file_refs=(*inputs, *methods, *refs),
         prompt_seed=render_prompt_template(
-            f"{decision.agent_id}/task.md" if single_output else "shared/specialist_task.md",
+            f"{decision.agent_id}/task.md" if single_output or short_plan else "shared/specialist_task.md",
             workdir=workdir,
             objective=decision.prompt_brief,
             output_ref=revision_ref or output_ref,

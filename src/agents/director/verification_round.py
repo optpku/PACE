@@ -12,6 +12,8 @@ from pace.agents.auditor import (
 )
 from pace.agents.kernel import (
     attach_math_verifier_metadata,
+    comparison_basis,
+    checked_comparison,
     run_math_verifier_kernel,
 )
 from pace.artifacts.calls import update_agent_call_deliverable
@@ -45,9 +47,8 @@ class VerificationContext:
     math_kernel_llm: Any
     canonical_target: dict[str, Any]
     proof_id: str = ""
-    previous_math_verifier_kernel: dict[str, Any] = field(default_factory=dict)
+    previous_kernel: dict[str, Any] = field(default_factory=dict)
     previous_proof_md: str = ""
-    previous_proof_id: str = ""
     proof_search_state: dict[str, Any] = field(default_factory=dict)
     round_index: int = 1
     proof_artifact_ref: str = ""
@@ -172,6 +173,8 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
         response = ctx.contract_audit_runner(accept_audit)
         if auditor is None:
             accept_audit(response)
+    if auditor is None:
+        raise ValueError("structural audit did not produce a receipt")
     audit_status = str(auditor.get("contract_status") or "VERIFIER_ERROR").upper()
     if ctx.auditor_artifact_ref:
         _update_agent_call_output(
@@ -200,6 +203,11 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
             target_contract_id=target_contract_id,
         )
         report["auditor_digest"] = audit_digest
+        # Comparison is advisory and may only refer to the actual preceding review.
+        comparison = checked_comparison(report, comparison_basis(ctx.previous_kernel))
+        report.pop("blocker_comparison", None)
+        if comparison:
+            report["blocker_comparison"] = comparison
         if ctx.kernel_artifact_ref:
             _write_workspace_json(
                 ctx.workdir, ctx.kernel_artifact_ref, report, "kernel_artifact_ref"
@@ -253,6 +261,8 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
         )
         if kernel is None:
             accept_kernel(response)
+    if kernel is None:
+        raise ValueError("mathematical verification did not produce a receipt")
     if ctx.kernel_artifact_ref:
         _update_agent_call_output(
             ctx,
@@ -279,14 +289,9 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
         current_proof_md=ctx.proof_md,
         current_proof_id=proof_id,
         current_kernel=kernel,
-        final_result=final_result,
         previous_proof_md=ctx.previous_proof_md,
-        previous_proof_id=ctx.previous_proof_id,
-        previous_kernel=ctx.previous_math_verifier_kernel,
+        previous_kernel=ctx.previous_kernel,
         source_delta=_as_dict(ctx.proof_search_state.get("survey_evidence_delta")),
-        same_mechanism_stall_count=int(
-            ctx.proof_search_state.get("same_mechanism_stall_count") or 0
-        ),
     )
     index = {
         "proof_id": proof_id,
@@ -337,12 +342,18 @@ def _compare_scope(ctx, input_ref, *, prior_scope):
         saved = json.loads(path.read_text(encoding="utf-8"))
         if saved["inputs"] != identity:
             raise ValueError("scope comparison belongs to a different manuscript or scope review")
-        return saved["judgment"]
+        judgment = saved["judgment"]
+        if saved.get("blocker_digest") != digest(comparison_basis(ctx.previous_kernel)):
+            judgment.pop("blocker_comparison", None)
+        return judgment
 
     def accept(judgment):
         if judgment.get("scope_unchanged") is not False and judgment.get("stage_status") not in {"PASS", "MATH_FAIL"}:
             raise ValueError(f"Kernel scope comparison incomplete: {judgment.get('interface_failure', {})}")
-        _write_workspace_json(ctx.workdir, ref, {"inputs": identity, "judgment": judgment}, "scope comparison")
+        _write_workspace_json(ctx.workdir, ref, {
+            "inputs": identity, "judgment": judgment,
+            "blocker_digest": digest(comparison_basis(ctx.previous_kernel)),
+        }, "scope comparison")
 
     publish_progress(
         ctx.workdir, round_index=ctx.round_index, task_id=f"round-{ctx.round_index:04d}-kernel",
@@ -372,6 +383,7 @@ def _run_kernel(
         proof_ref=ctx.proof_artifact_ref,
         target_contract_id=target_contract_id,
         relation_llm=ctx.math_kernel_llm,
+        previous_blocker=comparison_basis(ctx.previous_kernel),
         workdir=ctx.workdir,
         round_index=ctx.round_index,
         artifact_refs={
@@ -441,19 +453,14 @@ def build_repair_progress(
     current_proof_md: str,
     current_proof_id: str,
     current_kernel: dict[str, Any],
-    final_result: dict[str, Any],
     previous_proof_md: str = "",
-    previous_proof_id: str = "",
     previous_kernel: dict[str, Any] | None = None,
     source_delta: dict[str, Any] | None = None,
-    same_mechanism_stall_count: int = 0,
 ) -> dict[str, Any]:
     current_id = _require_binding_value(
         current_proof_id or current_kernel.get("proof_id"), "current_proof_id"
     )
-    previous_id = str(
-        previous_proof_id or _as_dict(previous_kernel).get("proof_id") or ""
-    )
+    previous_id = str(_as_dict(previous_kernel).get("proof_id") or "")
     verified = verification_decision.verified_relations(
         current_kernel,
         proof_id=current_id,
@@ -468,33 +475,27 @@ def build_repair_progress(
     previous_ids = {
         str(row["relation_id"]) for row in previous_verified if row.get("relation_id")
     }
-    blockers = _rows(final_result.get("canonical_blockers"))
-    blocker = blockers[0] if blockers else {}
-    previous_blockers = _rows((previous_kernel or {}).get("canonical_blocker")) + _rows(
-        (previous_kernel or {}).get("canonical_blockers")
-    )
-    previous_blocker = previous_blockers[0] if previous_blockers else {}
     proof_changed = not previous_id or current_proof_md != previous_proof_md
-    blocker_changed = bool(previous_kernel) and blocker != previous_blocker
+    comparison = _as_dict(current_kernel.get("blocker_comparison"))
+    basis = comparison_basis(previous_kernel)
+    if not basis or comparison.get("basis_digest") != digest(basis):
+        comparison = None
     new_ids = sorted(current_ids - previous_ids)
     lost_ids = sorted(previous_ids - current_ids)
     notes: list[str] = []
     if not proof_changed:
         notes.append("whole prover returned the parent proof unchanged")
-    if blocker_changed:
-        notes.append("the canonical mathematical blocker changed")
     if new_ids:
         notes.append("new proof-bound mathematical relations passed verification")
     if lost_ids:
         notes.append("previous proof-bound relations are absent from the current proof")
     return {
-        "schema_version": "repair_progress/v1",
+        "schema_version": "repair_progress/v2",
         "proof_changed": proof_changed,
-        "blocker_changed": blocker_changed,
+        "blocker_comparison": comparison,
         "new_verified_lemma_ids": new_ids,
         "lost_proof_bound_lemma_ids": lost_ids,
         "new_source_delta": _as_dict(source_delta),
-        "same_mechanism_stall_count": max(0, int(same_mechanism_stall_count or 0)),
         "advisory_notes": notes,
         "authority": "SEARCH_CONTEXT_ONLY",
     }
