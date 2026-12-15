@@ -55,5 +55,6 @@ pace = [
     "resources/templates/neurips2026/*.sty",
     "resources/templates/neurips2026/*.md",
     "resources/skills/**/*.md",
+    "resources/skills/construct-counterexamples/scripts/cycle_spectrum.py",
     "resources/prompts/**/*.md",
 ]
