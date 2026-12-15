@@ -1,9 +1,8 @@
 # Research memory
 
-When this task produces a durable lesson, write a concise Chinese Markdown note
-to the Host-assigned memory draft path in the same call. No note is needed for
-routine work without new information. Write only within your assigned task;
-the parent Host publishes shared memory after committing the task.
+Write a concise Chinese Markdown note only when the Host assigns a memory
+draft path and the task produces a durable lesson. Skip the note when the
+task delegates it to Reporter. The Host publishes shared memory after commit.
 
 State the exact mathematical claim or failed implication, its assumptions and
 scope, what was established, and what remains open. Link the original argument,

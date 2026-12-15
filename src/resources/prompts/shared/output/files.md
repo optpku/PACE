@@ -2,8 +2,9 @@
 
 Write the assigned mathematical deliverable and its named supporting files.
 Keep all supplied originals read-only and preserve their exact assumptions and
-verification scope. Save complete reasoning in the deliverable rather than
-returning only a completion receipt. Return the assigned path when finished.
+verification scope. Put the complete argument in the deliverable. Follow the
+current task's reply format. When it requests a JSON receipt, return only that
+object. Otherwise, if no reply format is specified, return the assigned path.
 
 Structured `*_ref` fields contain one exact workspace-relative file path,
 without backticks, section locators, explanations or additional paths. Put
