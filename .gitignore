@@ -12,16 +12,12 @@ htmlcov/
 build/
 dist/
 
-# Only these portable offline checks belong to the public source edition.
-/tests/*
-!/tests/test_installation.py
-!/tests/test_input_protection.py
-!/tests/test_paper_recovery.py
-!/tests/test_runtime_regressions.py
-!/tests/test_role_isolation.py
-!/tests/test_structured_progress.py
-!/tests/test_public_api.py
-!/tests/test_final_assembly.py
+# Keep development tests local.
+tests/
+test_*.py
+*_test.py
+conftest.py
+
 /AGENTS.md
 /src/resources/skills/reasatlas-query/
 
