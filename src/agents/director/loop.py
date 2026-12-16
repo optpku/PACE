@@ -603,7 +603,6 @@ class DirectorLedEngine(AssignmentExecutor):
                     proof_states_remaining=proof_states_remaining,
                     research_rounds_remaining=research_rounds_remaining,
                 )
-                obligation_branches = inputs["obligation_branches"]
                 if state.accepted_candidate_refs:
                     candidate = state.accepted_candidate_refs[-1]
                     inputs["accepted_candidate_ref"] = candidate
@@ -650,7 +649,7 @@ class DirectorLedEngine(AssignmentExecutor):
                     validate_director_reference_bindings(accepted, self.workdir)
                     for task in (accepted, *accepted.parallel_tasks):
                         scope_error = next(director_obligation_errors(
-                            task, inputs["obligation_versions"], obligation_branches, root=self.workdir,
+                            task, inputs, root=self.workdir,
                         ), None)
                         if scope_error:
                             raise scope_error
@@ -828,8 +827,9 @@ class DirectorLedEngine(AssignmentExecutor):
         self, inputs: Mapping[str, Any], completed_refs: tuple[str, ...]
     ) -> DirectorDecision:
         branch = inputs.get("obligation_branches", {}).get("target", "")
+        with_memory = bool(branch) or "claim_ids" in inputs
         archives = list(inputs["archive_refs"])
-        if branch:
+        if with_memory:
             for result_ref in completed_refs:
                 if Path(result_ref).name != "agent_result.json":
                     continue
@@ -850,9 +850,9 @@ class DirectorLedEngine(AssignmentExecutor):
                 "unproved implication and its scope. Submit the manuscript for independent review."
             ),
             input_refs=tuple(inputs["required_refs"]),
-            archive_refs=_unique_strings(archives) if branch else (),
-            next_step_kind="COMPLETE_TARGET" if branch else "",
-            obligation_ids=("target",) if branch else (),
+            archive_refs=_unique_strings(archives) if with_memory else (),
+            next_step_kind="COMPLETE_TARGET" if with_memory else "",
+            obligation_ids=("target",) if with_memory else (),
             branch_id=branch,
             rationale="The Host reserves one final manuscript and verification round at the research budget boundary.",
         )

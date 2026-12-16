@@ -124,10 +124,14 @@ def _records(view, kind):
             obligations = index["obligations"]
             consumers = {}
             for ident, row in obligations.items():
-                for group in row["premise_groups"]:
+                for group in row.get("premise_groups", ()):
                     for premise in group:
                         consumers.setdefault(premise, set()).add(ident)
             for ident, row in obligations.items():
+                if "parent_ids" not in row:
+                    yield {"kind": "obligation", "id": ident, "status": row["status"],
+                           "statement_ref": row["statement_ref"] if view.readable(row["statement_ref"]) else None}
+                    continue
                 yield {"kind": "obligation", "id": ident, "version": row["version"],
                        "status": row["status"], "parent_ids": row["parent_ids"],
                        "one_of_all_required": row["premise_groups"],
@@ -141,7 +145,7 @@ def _records(view, kind):
                     refs = [r if r in item["prior_refs"] else None for r in refs]
                 yield {"kind": "attempt", "obligations": item["obligation_ids"],
                        **({"past_target_context_only": item["prior_target"]} if "prior_target" in item else {}),
-                       "outcome": attempt["outcome"], "branch": item["branch_id"],
+                       "outcome": attempt["outcome"], **({"branch": item["branch_id"]} if "branch_id" in item else {}),
                        "refs": [r for r in refs if r and view.readable(r)],
                        "obstacle": _text(view, refs[1])[:450],
                        "reopen_when": _text(view, refs[2])[:350]}

@@ -17,7 +17,7 @@ PACE investigates **open mathematical conjectures** and writes natural-language 
 
 Omit `--mode` on `run` or `continue` to let PACE choose for the current question. Uncertain cases go to `research`. Both modes use independent, model-based natural-language review. The [prompt variant](docs/configuration.md#packaged-resource-defaults) (`standard` or `weak`) is a separate setting.
 
-In new `standard` research turns, the Director proposes methods and assigns subproblems on a [shared research graph](docs/user-guide.md#research-memory-and-task-context). Researchers can exchange findings and objections as they work. The `weak` variant and older checkpoints retain their original planning workflow.
+In new `standard` research turns, the Director proposes methods and assigns subproblems on a [shared research graph](docs/user-guide.md#research-memory-and-task-context). Several methods can use the same claim. Researchers can exchange findings and objections as they work. Each committed handoff links the original manuscript and reported progress to the claims it addresses. Independent reviews distinguish the manuscript’s conclusions from their use under specific assumptions. The `weak` variant and older checkpoints retain their original planning workflow.
 
 The Director can assign independent work as slots open. Authors can request [feedback during research](docs/configuration.md#research-scheduling-and-independent-feedback). Final acceptance still requires independent review.
 

@@ -21,17 +21,29 @@ def graph_enabled(view):
             and (view.root / work_ref(view.root, "input/target_contract.json")).is_file())
 
 
-def _posts(root):
-    rows = [e for e in read_events(root) if e["event_kind"] == EVENT]
+def _posts(root, events=None):
+    rows = [e for e in (read_events(root) if events is None else events) if e["event_kind"] == EVENT]
     for row in rows:
         if "post_digest" in row and row["post_digest"] != digest(row["post"]):
             raise ValueError("shared research post changed after publication")
     return rows
 
 
+def _question(root, claim):
+    if "statement" in claim:
+        return claim
+    ref = work_ref(root, f"questions/{claim['id']}.md")
+    path = root / ref
+    if path_has_symlink_component(root, path) or not path.is_file():
+        raise ValueError("published question is missing or unsafe")
+    data = path.read_bytes()
+    if digest(data) != claim["sha256"]:
+        raise ValueError("shared question differs from the published statement")
+    return {"id": claim["id"], "statement": data.decode().removeprefix("# Research question\n\n").rstrip()}
+
+
 def _nodes(posts):
-    # The creating inference supplies the immediate goal. Later methods may reuse
-    # that claim but cannot change its original scope or make it a mandatory premise.
+    # Only pre-method snapshots need to reconstruct a unique parent.
     goals = {}
     nodes = {}
     for event in posts:
@@ -39,7 +51,9 @@ def _nodes(posts):
         if post["kind"] == "method":
             goals[post["id"]] = post["about"]
         for node in post["claims"]:
-            nodes[node["id"]] = {**node, "parent_id": goals.get(post["about"], post["about"])}
+            if "branch_id" in node:
+                node = {**node, "parent_id": goals.get(post["about"], post["about"])}
+            nodes[node["id"]] = node
     return nodes
 
 
@@ -67,7 +81,7 @@ def include_claims(root, index, ids):
     if not missing or not shared_research(root):
         return
     nodes = _nodes(_posts(root))
-    # Register the chain even when the Director commissions a leaf first.
+    # Old checkpoints included the creating chain in their work orders.
     pending = list(missing & nodes.keys())
     required = set()
     while pending:
@@ -77,26 +91,32 @@ def include_claims(root, index, ids):
         if ident not in nodes:
             raise ValueError(f"missing parent of a shared question: {ident}")
         required.add(ident)
-        pending.append(nodes[ident]["parent_id"])
+        if "parent_id" in nodes[ident]:
+            pending.append(nodes[ident]["parent_id"])
     for ident in sorted(required):
         n = nodes[ident]
-        ref = _claim_ref(root, n)
-        source = binding(root, ref)
+        if "sha256" in n:
+            source = binding(root, work_ref(root, f"questions/{ident}.md"))
+            if source["sha256"] != n["sha256"]:
+                raise ValueError("shared question differs from the published statement")
+            identity = {"version": source["sha256"]}
+        else:
+            source = binding(root, _claim_ref(root, n))
+            identity = {"version": digest([index["target"], source]), "branch_id": n["branch_id"],
+                        "parent_ids": [n["parent_id"]], "premise_groups": []}
         index["obligations"][ident] = {
-            "id": ident, "kind": "ROUTE_SUFFICIENT", "status": "OPEN",
-            "statement_ref": ref, "scope_ref": ref, "bindings": [source],
-            "version": digest([index["target"], source]), "branch_id": n["branch_id"],
-            "parent_ids": [n["parent_id"]], "premise_groups": [],
+            "id": ident, "kind": "ROUTE_SUFFICIENT", "status": "OPEN", **identity,
+            "statement_ref": source["ref"], "scope_ref": source["ref"], "bindings": [source],
         }
 
 
-def new_claim_branches(root, ids, versions):
+def new_claims(root, ids, known):
     """Resolve fresh graph IDs without mutating the Director's frozen reading list."""
-    missing = [i for i in ids if isinstance(i, str) and i.startswith("g-") and i not in versions]
+    missing = [i for i in ids if isinstance(i, str) and i.startswith("g-") and i not in known]
     if not missing or not shared_research(root):
         return {}
     nodes = _nodes(_posts(root))
-    return {i: nodes[i]["branch_id"] for i in missing if i in nodes}
+    return {i: nodes[i] for i in missing if i in nodes}
 
 
 def _text(value, limit, field):
@@ -124,7 +144,7 @@ def publish(view, args, operation):
     if about not in claims and by_id.get(about, {}).get("kind") != "method":
         raise ValueError("unknown subject; use a claim or method ID from search_memory")
     goal = about if about in claims else by_id[about]["about"]
-    branch = claims[goal]["branch_id"]
+    methods_only = shared_research(root, methods_only=True)
     reply = args.get("reply_to")
     challenge = args.get("challenge", False)
     if type(challenge) is not bool:
@@ -143,7 +163,8 @@ def publish(view, args, operation):
     def make_claim(statement):
         s = _text(statement, 1800, "statement")
         key = "g-" + digest([ticket, s])[:16]
-        new.append({"id": key, "statement": s, "branch_id": branch})
+        new.append({"id": key, "statement": s,
+                    **({} if methods_only else {"branch_id": claims[goal]["branch_id"]})})
         return key
 
     needs = []
@@ -171,6 +192,9 @@ def publish(view, args, operation):
         "about": about, "text": text, "evidence": evidence, "premises": needs,
         "claims": new, "challenge": challenge, "reply_to": reply, **actor,
     }
+    if methods_only:
+        # Publish the question once, after the entire contribution has passed validation.
+        post["claims"] = [{"id": c["id"], "sha256": binding(root, _claim_ref(root, c))["sha256"]} for c in new]
     event = append_event(root, EVENT, idempotency_key="share:" + ticket, post=post,
                          post_digest=digest(post), origin_call=view.graph_call)
     if event["post"] != post:
@@ -216,7 +240,8 @@ def inspect(root, focus="target", after=0, offset=0, query="", index=None, limit
 
     if any(type(n) is not int or n < 0 for n in (after, offset)) or not isinstance(query, str):
         raise ValueError("invalid research query or cursor")
-    posts = _posts(root)
+    events = read_events(root)
+    posts = _posts(root, events)
     index = _index(root) if index is None else index
     nodes = _nodes(posts)
     known = index.get("obligations", {})
@@ -226,8 +251,20 @@ def inspect(root, focus="target", after=0, offset=0, query="", index=None, limit
     methods, related = _neighborhood(posts, focus)
     held = restrictions(root)
     reviews = _status(index, held)
+    consumers = {}
+    for event in posts:
+        method = event["post"]
+        for premise in method["premises"]:
+            consumers.setdefault(premise, []).append({"method": method["id"], "conclusion": method["about"]})
     challenged = {e["post"]["about"] for e in posts if e["post"]["challenge"]}
     matches = []
+    statements = {}
+
+    def question(claim):
+        if claim["id"] not in statements:
+            statements[claim["id"]] = _question(root, claim)
+        return statements[claim["id"]]
+
     for e in reversed(posts):
         row = e["post"]
         if e["sequence"] <= after:
@@ -238,6 +275,7 @@ def inspect(root, focus="target", after=0, offset=0, query="", index=None, limit
                 continue
             if row["kind"] == "finding" and row["about"] not in related and focus not in ids and row["reply_to"] != focus:
                 continue
+        row = {**row, "claims": [question(c) for c in row["claims"]]}
         if query and query.casefold() not in str(row).casefold():
             continue
         matches.append({**row, "cursor": e["sequence"],
@@ -251,6 +289,9 @@ def inspect(root, focus="target", after=0, offset=0, query="", index=None, limit
     if focus in methods:
         ids.update(related)
     claims = {}
+    recent, cursor = _attempts(index, events, held, focus, related, after, query)
+    attempts = recent[offset:offset+limit]
+    ids.update(k for a in attempts for k in a["claims"])
     literal = ""
     if "target" in ids:
         literal = read_json(root, work_ref(root, "input/target_contract.json")).get("literal_target", "")
@@ -259,33 +300,72 @@ def inspect(root, focus="target", after=0, offset=0, query="", index=None, limit
             continue
         node = known.get(k, {})
         claims[k] = {
-            "statement": (nodes[k]["statement"] if k in nodes else
+            "statement": (question(nodes[k])["statement"] if k in nodes else
                           str(literal)[:1200] if k == "target" and literal else
                           node.get("statement_ref", "original target") + node.get("statement_locator", "")),
             "status": "NEEDS_RECHECK" if k in reviews and not reviews[k] else node.get("status", "CANDIDATE"),
-            "parent_ids": [nodes[k]["parent_id"]] if k in nodes else node.get("parent_ids", []),
+            "used_by": consumers.get(k, []),
+            **({"requires": node["premise_groups"][0]} if node.get("premise_groups") and "parent_ids" not in node else {}),
+            **({"parent_ids": [nodes[k]["parent_id"]]} if k in nodes and "parent_id" in nodes[k] else {}),
             "challenged": k in challenged,
             **({"application_review": reviews[k][-1], "application_reviews": reviews[k]} if reviews.get(k) else {}),
         }
-    # Reuse the Host's committed handoffs, never read parallel drafts.
+    latest = max(cursor, posts[-1]["sequence"] if posts else 0)
+    return {"authority": AUTHORITY, "cursor": latest,
+            "focus": focus, "claims": claims, "matches": page, "recent_attempts": attempts,
+            "next_offset": offset+limit if max(len(matches), len(recent)) > offset+limit else None}
+
+
+def _attempts(index, events, held, focus, related, after, query):
+    known = index.get("obligations", {})
+    # A formal handoff is one attempt. Its independent reviews may arrive later.
+    # Poll the same journal as posts and use only the current bound review projection.
+    commits = {e["result_ref"]: e["sequence"] for e in events if e["event_kind"] == "RESEARCH_MEMORY_COMMITTED"}
+    checks = {(e["application_key"], e["review_ref"]): e["sequence"] for e in events
+              if e["event_kind"] == "APPLICATION_REVIEW_COMMITTED"}
+    by_result = {}
+    for key, app in index.get("applications", {}).items():
+        claim = app["obligation_id"]
+        status = app["status"]
+        if app.get("obligation_version") != known.get(claim, {}).get("version"):
+            status = "INVALIDATED"
+        elif (status == "APPLICABLE" and not app.get("review_ref")) or (
+                status == "REVIEWED_AS_WHOLE" and not app.get("whole_verification_ref")):
+            status = "INVALIDATED"
+        elif status in {"APPLICABLE", "REVIEWED_AS_WHOLE"} and _held(app, held):
+            status = "NEEDS_RECHECK"
+        review = app.get("whole_verification_ref") or app.get("review_ref", "")
+        result = app["result_ref"]
+        commits[result] = max(commits.get(result, 0), checks.get((key, review), 0))
+        by_result.setdefault(result, []).append({
+            "claim": claim, "status": status, "argument_ref": app["argument_ref"],
+            "premise_refs": app.get("premise_refs", []),
+            **({"review_ref": review} if review and status != "INVALIDATED" else {}),
+        })
     recent = []
     for item in reversed(index.get("attempts", [])):
         if focus != "*" and not related.intersection(item["obligation_ids"]):
             continue
-        uses = [{"claim": app["obligation_id"], "status": app["status"], "review_ref": app.get("review_ref", "")}
-                for app in index["applications"].values()
-                if app["result_ref"] == item["result_ref"] and app.get("review_ref")
-                and app.get("obligation_version") == known.get(app["obligation_id"], {}).get("version")
-                and (app["status"] == "NOT_ESTABLISHED"
-                     or (app["status"] == "APPLICABLE" and not _held(app, held)))]
-        recent.append({"claims": item["obligation_ids"], "outcome": item["attempt"]["outcome"],
-                       "summary": item.get("graph_summary", ""),
-                       "result_ref": item["result_ref"], "reviews": uses})
-        if len(recent) == limit:
-            break
-    return {"authority": AUTHORITY, "cursor": posts[-1]["sequence"] if posts else 0,
-            "focus": focus, "claims": claims, "matches": page, "recent_attempts": recent,
-            "next_offset": offset+limit if len(matches) > offset+limit else None}
+        result = item["result_ref"]
+        cursor = commits.get(result, 0)
+        if after and cursor <= after:
+            continue
+        attempt = {
+            "cursor": cursor, "claims": item["obligation_ids"], "outcome": item["attempt"]["outcome"],
+            "summary": item.get("summary", item.get("graph_summary", "")),
+            "original_ref": item.get("change_ref", ""), "result_ref": result, "reviews": by_result.get(result, []),
+            **{k: item[k] for k in ("task", "whole_review_ref") if k in item},
+            **{k: item["attempt"][k] for k in ("obstacle_ref", "reopen_condition_ref") if item["attempt"].get(k)},
+        }
+        if item.get("manuscripts"):
+            attempt["manuscripts"] = [
+                {**m, "status": "NEEDS_RECHECK", "reuse_authorized": False} if m["original_ref"] in held else m
+                for m in item["manuscripts"]
+            ]
+        if not query or query.casefold() in str(attempt).casefold():
+            recent.append(attempt)
+    recent.sort(key=lambda a: a["cursor"], reverse=True)
+    return recent, max(commits.values(), default=0)
 
 
 def remember_read(view, args, result, *, replay=False):
@@ -310,7 +390,7 @@ def verify_post(root, args, operation, record, role, value):
         raise ValueError("saved shared contribution is missing")
     m = entry["post"]
     expected = {"authority": AUTHORITY, "id": m["id"], "about": m["about"], "premises": m["premises"],
-                "new_claims": m["claims"], "cursor": entry["sequence"]}
+                "new_claims": [_question(root, c) for c in m["claims"]], "cursor": entry["sequence"]}
     if (expected != value or m["text"] != args["text"].strip()
             or m["evidence"] != args.get("evidence", "").strip()
             or m["about"] != args["about"].strip()
@@ -325,6 +405,12 @@ def brief(root, index=None):
     index = _index(root) if index is None else index
     data = inspect(root, focus="*", index=index, limit=6)
     lines = []
+    if shared_research(root, methods_only=True):
+        for key, node in index.get("obligations", {}).items():
+            if node["kind"] == "TARGET_REQUIRED" and key != "target":
+                needs = node.get("premise_groups") or []
+                lines.append(f"{key} ({node['status']}) {node['statement_ref']}{node.get('statement_locator', '')}"
+                             + (f" requires {needs[0]}" if needs else ""))
     # Parallel siblings count once. A new applicable argument breaks the
     # sequence. This changes the question we ask, never the dispatch policy.
     decisions = {}
@@ -364,10 +450,16 @@ def brief(root, index=None):
             lines.append("Two successive decisions revisited " + ", ".join(stalled[:6])
                          + ". What does the next inference actually require? Compare a weaker claim or "
                          "another method from the original goal. Continue here if new evidence warrants it.")
-    for attempt in data["recent_attempts"][:3]:
-        if attempt["summary"]:
-            lines.append(", ".join(attempt["claims"]) + " (" + attempt["outcome"] + ") "
-                         + attempt["summary"][:350])
+    for attempt in data["recent_attempts"][:4]:
+        checks = ", ".join(u["claim"] + " " + u["status"] for u in attempt["reviews"])
+        for m in attempt.get("manuscripts", ()):
+            lines.append(f"Original {m['original_ref']} ({m['status']}, standalone reuse "
+                         f"{bool(m.get('reuse_authorized'))}) " + m.get("summary", ""))
+        lines.append(", ".join(attempt["claims"]) + " (" + attempt["outcome"] + ") "
+                     + (attempt["task"] + " | " if attempt.get("task") else "")
+                     + attempt["summary"][:350]
+                     + (" | " + attempt["original_ref"] if attempt.get("original_ref") else "")
+                     + (" | " + checks if checks else ""))
     for m in data["matches"]:
         clauses = [f"{n['id']}={n['statement'][:180]}" for n in m["claims"][:6]]
         inputs = ", ".join(m["premises"])

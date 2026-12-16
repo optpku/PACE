@@ -198,7 +198,7 @@ def run_batch(engine, state, *, control_context):
             if row["input_refs"] != [
                 *frozen["required_refs"],
                 expected,
-                frozen["route_context"]["ref"],
+                *((frozen["route_context"]["ref"],) if "route_context" in frozen else ()),
             ]:
                 raise ValueError("batch inputs differ from the reservation")
     from pace.artifacts.events import publish_progress

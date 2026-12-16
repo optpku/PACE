@@ -227,6 +227,7 @@ def run_global_director(
 
     standard = standard_research(workdir)
     scoped = memory_enabled and scope_aware_dispatch(workdir)
+    methods_only = "claim_ids" in decision_inputs
     open_nodes = decision_inputs.get("open_obligations", {})
     obligation_branches = decision_inputs.get("obligation_branches", {
         **open_nodes, **decision_inputs.get("other_obligation_branches", {}),
@@ -251,6 +252,7 @@ def run_global_director(
                     and (prompt_root(workdir) / "director/direct_proof.md").is_file())
     schema = director_decision_schema(
         max_parallel_agents=max_parallel_agents, direct_proof=direct_proof, shared_graph=collaborative, refill=rolling,
+        legacy_branches=not methods_only,
         survey_calls_remaining=survey_remaining, memory_enabled=memory_enabled, standard=standard, scope_aware=scoped,
     )
     if direct_proof:
@@ -430,17 +432,17 @@ def run_global_director(
                         missing = ["next_step_kind"]
                         if not task.obligation_ids:
                             missing.append("obligation_ids")
-                        if not task.branch_id.strip():
+                        if not methods_only and not task.branch_id.strip():
                             missing.append("branch_id")
                         for field in missing:
                             issues.append(
                                 DirectorProtocolError(
-                                    "new memory protocol requires next_step_kind, obligation_ids and branch_id",
+                                    f"Missing dispatch field: {field}",
                                     field=prefix + field,
                                 )
                             )
                     scope_errors = tuple(director_obligation_errors(
-                        task, decision_inputs["obligation_versions"], obligation_branches, root=workdir,
+                        task, decision_inputs, root=workdir,
                     ))
                     if scope_errors:
                         issues.extend(error.for_companion(index - 1) if index else error for error in scope_errors)
@@ -522,27 +524,32 @@ def run_global_director(
                 task = {**task, "input_refs": list(dict.fromkeys([*task.get("input_refs", []), *committed]))}
         if not standard:
             return task
-        # Resolve only choices unique in this decision's frozen DAG. A parallel
-        # task can choose a different branch or name a different obligation.
-        ids = task.get("obligation_ids", [])
-        branch = task.get("branch_id")
-        owners = obligation_branches if scoped else open_nodes
-        if collaborative and ids:
-            from pace.runtime.research_graph import new_claim_branches
-            owners = {**owners, **new_claim_branches(workdir, ids, decision_inputs["obligation_versions"])}
-        if not branch and all(i in owners for i in ids):
-            branches = {owners[i] for i in ids} if ids else set(open_nodes.values())
-            if len(branches) == 1:
-                branch, = branches
-                task = {**task, "branch_id": branch}
-        if branch and not ids:
-            candidates = [i for i, owner in open_nodes.items() if owner == branch]
-            if len(candidates) == 1:
-                task = {**task, "obligation_ids": candidates}
-        if (task.get("agent_id") == "planner" and task.get("next_step_kind") == "REPLAN"
-                and not has_route(branch) and isinstance(task.get("prompt_brief"), str)
-                and task["prompt_brief"].startswith("CREATE_ROUTE")):
-            task = {**task, "next_step_kind": "INITIAL_PLAN"}
+        if methods_only:
+            if not task.get("obligation_ids"):
+                task = {**task, "obligation_ids": ["target"]}
+        else:
+            # Resolve only choices unique in this decision's frozen DAG. A parallel
+            # task can choose a different branch or name a different obligation.
+            ids = task.get("obligation_ids", [])
+            branch = task.get("branch_id")
+            owners = obligation_branches if scoped else open_nodes
+            if collaborative and ids:
+                from pace.runtime.research_graph import new_claims
+                fresh = new_claims(workdir, ids, decision_inputs["obligation_versions"])
+                owners = {**owners, **{k: v["branch_id"] for k, v in fresh.items()}}
+            if not branch and all(i in owners for i in ids):
+                branches = {owners[i] for i in ids} if ids else set(open_nodes.values())
+                if len(branches) == 1:
+                    branch, = branches
+                    task = {**task, "branch_id": branch}
+            if branch and not ids:
+                candidates = [i for i, owner in open_nodes.items() if owner == branch]
+                if len(candidates) == 1:
+                    task = {**task, "obligation_ids": candidates}
+            if (task.get("agent_id") == "planner" and task.get("next_step_kind") == "REPLAN"
+                    and not has_route(branch) and isinstance(task.get("prompt_brief"), str)
+                    and task["prompt_brief"].startswith("CREATE_ROUTE")):
+                task = {**task, "next_step_kind": "INITIAL_PLAN"}
         if scoped:
             if task.get("agent_id") != "planner" and not task.get("next_step_kind"):
                 task = {**task, "next_step_kind": "CONTINUE"}
@@ -784,19 +791,15 @@ def _repeated_survey_assignment(root: Path, task) -> str:
 
 def _repeated_rci_assignment(root: Path, task, decision_inputs: Mapping) -> str:
     """Reject exact replays of a completed work order at the same scope."""
-    versions = {
-        ident: decision_inputs["obligation_versions"].get(ident)
-        for ident in task.obligation_ids
-    }
     for attempt in reversed(decision_inputs.get("rci_attempts", ())):
-        if (
-            attempt["branch_id"] != task.branch_id
-            or attempt["obligation_versions"] != versions
-            or (
-                task.research_problem_ref
-                and task.research_problem_ref != attempt["research_problem_ref"]
-            )
-        ):
+        if "claim_ids" in decision_inputs:
+            if set(attempt["obligation_ids"]) != set(task.obligation_ids):
+                continue
+        else:
+            versions = {i: decision_inputs["obligation_versions"].get(i) for i in task.obligation_ids}
+            if attempt["branch_id"] != task.branch_id or attempt["obligation_versions"] != versions:
+                continue
+        if task.research_problem_ref and task.research_problem_ref != attempt["research_problem_ref"]:
             continue
         assignment_ref = Path(attempt["result_ref"]).parent / "assignment/task.json"
         previous = json.loads((root / assignment_ref).read_text(encoding="utf-8"))

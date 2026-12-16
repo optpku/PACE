@@ -127,7 +127,7 @@ class DirectorDecision:
         if self.next_step_kind:
             value.update(
                 obligation_ids=list(self.obligation_ids),
-                branch_id=self.branch_id,
+                **({"branch_id": self.branch_id} if self.branch_id else {}),
                 archive_refs=list(self.archive_refs),
                 next_step_kind=self.next_step_kind,
                 change_refs=list(self.change_refs),
@@ -163,6 +163,7 @@ def director_decision_schema(
     *, survey_calls_remaining: int = MAX_SURVEY_CALLS, memory_enabled: bool = False,
     standard: bool = False, scope_aware: bool = False,
     direct_proof: bool = False, shared_graph: bool = False, refill: bool = False,
+    legacy_branches: bool = False,
     max_parallel_agents: int = 2,
 ) -> dict[str, Any]:
     """Describe scheduling fields; input paths are reading suggestions."""
@@ -262,6 +263,8 @@ def director_decision_schema(
                 "description": "Optional independent checks on the assigned original. List each requested obligation and its exact premises. An empty premise list means a self-contained argument. Omit premise_refs if the premises need identification.",
             }
         if shared_graph:
+            if not legacy_branches:
+                fields.pop("branch_id")
             purpose = fields["next_step_kind"]
             purpose["enum"] = [k for k in purpose["enum"] if k not in ROUTE_UPDATES | {"INITIAL_PLAN"}]
             if refill:
@@ -492,10 +495,6 @@ def _decision_errors(decision: DirectorDecision, *, max_parallel_agents: int | N
             yield DirectorProtocolError(
                 "memory dispatch requires obligation_ids", field="obligation_ids"
             )
-        if not decision.branch_id.strip():
-            yield DirectorProtocolError(
-                "memory dispatch requires branch_id", field="branch_id"
-            )
         if (
             decision.next_step_kind in {"INITIAL_PLAN", *ROUTE_UPDATES}
             and decision.agent_id != "planner"
@@ -611,29 +610,36 @@ def validate_director_stop(
 
 def director_obligation_errors(
     task: DirectorDecision,
-    obligation_versions: Mapping[str, str],
-    obligation_branches: Mapping[str, str],
+    inputs: Mapping,
     *, root=None,
 ):
-    """Bind all commissioned obligations to the task's branch."""
+    """A method can use any known question, including one just published."""
+    if task.action is not DirectorAction.DISPATCH:
+        return
+    known = set(inputs.get("claim_ids", inputs.get("obligation_versions", {})))
     extra = {}
     if root is not None:
         from pace.runtime.prompts import shared_research
-        from pace.runtime.research_graph import new_claim_branches
+        from pace.runtime.research_graph import new_claims
 
         if task.agent_id == "planner" and shared_research(root):
             yield DirectorProtocolError("Propose a method directly and assign the mathematical work.", field="agent_id")
             return
-        extra = new_claim_branches(root, task.obligation_ids, obligation_versions)
-        if extra:
-            obligation_branches = {**obligation_branches, **extra}
-    unknown = sorted(set(task.obligation_ids) - obligation_versions.keys() - extra.keys())
+        extra = new_claims(root, task.obligation_ids, known)
+    unknown = sorted(set(task.obligation_ids) - known - extra.keys())
     if unknown:
         yield DirectorProtocolError(
             "Use registered obligations. Unknown: " + ", ".join(unknown),
             field="obligation_ids",
         )
         return
+    if "claim_ids" in inputs:
+        return
+    if task.next_step_kind and not task.branch_id.strip():
+        yield DirectorProtocolError("memory dispatch requires branch_id", field="branch_id")
+        return
+    obligation_branches = {**inputs.get("open_obligations", {}), **inputs.get("other_obligation_branches", {}),
+                           **inputs.get("obligation_branches", {}), **{k: v["branch_id"] for k, v in extra.items()}}
     owners = {obligation_branches[ident] for ident in task.obligation_ids if ident in obligation_branches}
     if not owners or owners == {task.branch_id}:
         return

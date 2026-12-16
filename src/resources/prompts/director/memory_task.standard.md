@@ -12,8 +12,10 @@ premise or pursue a different method. A checked implication still needs all
 its inputs, including any common witness. A finding or objection can redirect
 research before it can be cited in a proof.
 
-Omit ordinary CONTINUE and a uniquely determined branch or obligation. Use
-one branch per ticket. Include changed evidence in change_refs. STRENGTHEN
+Omit ordinary CONTINUE. An omitted obligation defaults to target. Use the
+same claim ID wherever the statement and scope are unchanged. For a weaker
+claim, publish a new statement and explain the revised inference.
+Include changed evidence in change_refs. STRENGTHEN
 takes a checked base. Include the saved question in input_refs for RCI
 continuation. Use LOCAL_REVIEW for just the local RCI manuscript or obstruction,
 and review_uses when a particular application matters. STOP requires a reason.

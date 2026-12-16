@@ -205,7 +205,9 @@ RESEARCH_INDEX_REF = "memory/research_index.json"
 
 def _empty_research_index(root: Path) -> dict:
     from pace.contracts.research.memory import binding, digest
+    from pace.runtime.prompts import shared_research
 
+    methods_only = shared_research(root, methods_only=True)
     target_ref = work_ref(root, "input/target_contract.json")
     target = binding(root, target_ref)
     return {
@@ -215,9 +217,7 @@ def _empty_research_index(root: Path) -> dict:
         "commits": {},
         "applications": {},
         "attempts": [],
-        "obligation_history": {},
-        "routes": {},
-        "costs": {},
+        **({} if methods_only else {"obligation_history": {}, "routes": {}, "costs": {}}),
         "obligations": {
             "target": {
                 "id": "target",
@@ -226,9 +226,7 @@ def _empty_research_index(root: Path) -> dict:
                 "statement_ref": target_ref,
                 "scope_ref": target_ref,
                 "bindings": [target],
-                "parent_ids": [],
-                "premise_groups": [],
-                "branch_id": "b-target",
+                **({} if methods_only else {"parent_ids": [], "premise_groups": [], "branch_id": "b-target"}),
                 "status": "OPEN",
             }
         },
@@ -283,7 +281,7 @@ def _archive_attempts(root, previous):
                     and (root / ref).is_file()):
                 sources.append(binding(root, ref))
         history[owner] = {
-            "branch_id": item["branch_id"], "obligation_ids": item["obligation_ids"],
+            **({"branch_id": item["branch_id"]} if "branch_id" in item else {}), "obligation_ids": item["obligation_ids"],
             "target_ref": previous["target"]["ref"], "attempt": attempt,
             "change_ref": item["change_ref"], "bindings": sources,
         }
@@ -419,7 +417,7 @@ def commit_research_memory(root: Path, result_refs=None) -> None:
                 "target": index["target"],
                 "payload": payload,
                 "bindings": [binding(root, r) for r in refs],
-                "branch_id": context["branch_id"],
+                **({"branch_id": context["branch_id"]} if "branch_id" in context else {}),
                 "obligation_ids": context["obligation_ids"],
             }
             if "decision_ref" in context:
@@ -436,14 +434,14 @@ def commit_research_memory(root: Path, result_refs=None) -> None:
                 idempotency_key=record["commit_id"],
                 commit_ref=commit_ref,
                 result_ref=ref,
-                branch_id=record["branch_id"],
+                **({"branch_id": record["branch_id"]} if "branch_id" in record else {}),
             )
 
     refresh_application_memory(root)
 
 
 def _apply_research_commit(root, index, record, commit_ref):
-    from pace.contracts.research.memory import application_review_identity
+    from pace.contracts.research.memory import application_review_identity, read_json
 
     from pace.runtime.research_graph import include_claims
 
@@ -497,9 +495,25 @@ def _apply_research_commit(root, index, record, commit_ref):
         index["current_route"] = index["routes"][record["branch_id"]]
     if "delta" in payload:
         delta = payload["delta"]
+        # Project the already bound submission. No extra post or reading of drafts.
+        handoff = {}
+        if "branch_id" not in delta:
+            receipt = read_json(root, payload["reporter_ref"])
+            folder = Path(record["result_ref"]).parent
+            task = read_json(root, str(folder / "assignment/task.json"))
+            handoff["task"] = task["prompt_brief"].strip()[:350]
+            handoff["summary"] = receipt["payload"]["summary"].strip()[:700]
+            if receipt["payload"].get("finding_refs"):
+                handoff["manuscripts"] = [{"original_ref": r} for r in receipt["payload"]["finding_refs"]]
+            if task["agent_id"] == "prover":
+                envelope = read_json(root, str(folder / "verification/verification.json"))
+                if envelope["specialist_result_ref"] != record["result_ref"]:
+                    raise ValueError("candidate review belongs to another attempt")
+                handoff["whole_review_ref"] = envelope["verification"]["verification_ref"]
         index["attempts"].append(
             {
                 **delta,
+                **handoff,
                 "commit_ref": commit_ref,
                 "result_ref": record["result_ref"],
                 **({"decision_ref": record["decision_ref"]} if "decision_ref" in record else {}),
@@ -509,7 +523,7 @@ def _apply_research_commit(root, index, record, commit_ref):
                     if payload.get("research_problem_ref")
                     else {}
                 ),
-                "related_versions": payload["related_versions"],
+                **({"related_versions": payload["related_versions"]} if "related_versions" in payload else {}),
             }
         )
         applications = index["applications"]
@@ -661,6 +675,7 @@ def refresh_application_memory(root: Path) -> None:
         application_review_incomplete,
         application_review_bindings,
         check_binding,
+        check_finding_record,
         enabled,
         load_application_review,
         read_json,
@@ -670,6 +685,23 @@ def refresh_application_memory(root: Path) -> None:
         return
     index = read_json(root, RESEARCH_INDEX_REF)
     whole_routes, target_complete = whole_proof_reviews(root, index)
+    # A manuscript review describes the original only. It never closes an assigned claim.
+    for attempt in index["attempts"]:
+        for manuscript in attempt.get("manuscripts", ()):
+            source = manuscript["original_ref"]
+            ref = str(Path(source).with_suffix(".verification.json"))
+            manuscript.clear()
+            manuscript.update(original_ref=source, status="PENDING")
+            if (root / ref).is_file():
+                try:
+                    record = read_json(root, ref)
+                    check_finding_record(root, source, read_json(root, index["target"]["ref"])["contract_id"], record)
+                    verdict = record["verdict"]
+                    manuscript.update(status=verdict["stage_status"], review_ref=ref,
+                                      summary=verdict.get("summary", "")[:450],
+                                      reuse_authorized=verdict["stage_status"] == "PASS" and verdict.get("reuse_authorized") is True)
+                except (ValueError, OSError, KeyError, TypeError):
+                    manuscript.update(status="INVALIDATED")
     for key, app in index["applications"].items():
         if app.get("status") == "REVIEWED_AS_WHOLE":
             app["status"] = "PROPOSED"
@@ -745,16 +777,16 @@ def research_progress(index: dict, *, scoped_evidence: bool = False) -> tuple[di
 
     credited = set()
     for number, attempt in enumerate(index["attempts"], 1):
-        versions = attempt["related_versions"]
+        versions = attempt.get("related_versions", {})
         direct = {
             ident
             for ident in attempt["obligation_ids"]
-            if obligations.get(ident, {}).get("version") == versions.get(ident)
+            if not versions or obligations.get(ident, {}).get("version") == versions.get(ident)
         }
         ancestors = set()
         pending = list(direct)
         while pending:
-            for parent in obligations[pending.pop()]["parent_ids"]:
+            for parent in obligations[pending.pop()].get("parent_ids", ()):
                 if (
                     parent not in ancestors
                     and versions.get(parent) == obligations[parent]["version"]
@@ -783,11 +815,11 @@ def research_progress(index: dict, *, scoped_evidence: bool = False) -> tuple[di
             gains[ident] = app["argument_ref"]
             for parent in current:
                 used = any(
-                    ident in group for group in obligations[parent]["premise_groups"]
+                    ident in group for group in obligations[parent].get("premise_groups", ())
                 )
                 required = (
                     obligations[ident]["kind"] == "TARGET_REQUIRED"
-                    and parent in obligations[ident]["parent_ids"]
+                    and parent in obligations[ident].get("parent_ids", ())
                 )
                 if used or required:
                     gains[parent] = app["argument_ref"]
@@ -849,12 +881,15 @@ def research_brief(
 ) -> str:
     """Compact selection prompt; detailed manuscripts remain referenced on demand."""
     from pace.contracts.research.memory import enabled, read_json
-    from pace.runtime.prompts import scope_aware_dispatch, standard_research
+    from pace.runtime.prompts import scope_aware_dispatch, shared_research, standard_research
 
     if not enabled(root):
         return ""
     if index is None:
         index = read_json(root, RESEARCH_INDEX_REF)
+    if shared_research(root, methods_only=True):
+        from pace.runtime.research_graph import brief
+        return brief(root, index)
     scoped = scope_aware_dispatch(root)
     counts, target_progress = research_progress(index, scoped_evidence=scoped)
     show_routes = standard_research(root)
@@ -1030,6 +1065,8 @@ def update_research_costs(root: Path) -> None:
     if not enabled(root) or not (root / RESEARCH_INDEX_REF).is_file():
         return
     index = read_json(root, RESEARCH_INDEX_REF)
+    if "routes" not in index:
+        return  # Timing remains in the event log, outside the research graph.
     cursor = index.get("cost_cursor", 0)
     costs = index.setdefault("costs", {})
     calls = costs.setdefault("calls", {})

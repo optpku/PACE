@@ -190,7 +190,7 @@ def _committed_payload(payload, request):
         "summary": payload["summary"],
         "delta": {
             "schema_version": "research_delta/v1",
-            "branch_id": request["branch_id"],
+            **({"branch_id": request["branch_id"]} if "branch_id" in request else {}),
             "obligation_ids": request["obligation_ids"],
             "change_ref": change,
             "applications": _number_applications([*request.get("bound_applications", ()), *delta.get("applications", [])]),
@@ -405,14 +405,17 @@ def restore_reporter_delivery(root: Path, result_ref: str) -> dict:
 
 
 def _project_reporter_delivery(root: Path, folder: Path, saved: dict) -> None:
+    summary = saved["payload"]["summary"].strip()
+    delta = saved["payload"]["delta"]
+    if saved.get("producer") == "host" and "branch_id" not in delta:
+        original = delta["change_ref"]
+        summary += f"\n\nOriginal: [{Path(original).name}]({os.path.relpath(original, folder)})."
     projections = {
         "research_delta.json": json.dumps(
             saved["payload"]["delta"], ensure_ascii=False, indent=2
         )
         + "\n",
-        "progress.md": "# Research progress\n\n"
-        + saved["payload"]["summary"].strip()
-        + "\n",
+        "progress.md": "# Research progress\n\n" + summary + "\n",
     }
     for name, content in projections.items():
         path = root / folder / name
@@ -539,8 +542,9 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
     if applications:
         if result["agent_id"] != "research":
             original = applications[0]["argument_ref"]
+        progress = author_progress(progress_by_ref.get(original)) if "scope" in context else None
         return _save_direct_progress(root, result_ref, context, original, "APPLICATION_PROPOSED",
-            "The assigned use is queued for independent review.",
+            progress["summary"] if progress else "The assigned use is queued for independent review.",
             [original] if context.get("strengthening_base") else [], sources, applications=applications)
     single_research = result["agent_id"] == "research" and (
         context.get("direct_progress") or not route["review_obligation_ids"]
@@ -591,13 +595,14 @@ def _save_direct_progress(root, result_ref, context, original, outcome, summary,
     obstacle = original if outcome == "METHOD_OBSTRUCTION" else ""
     delta = {
         "schema_version": "research_delta/v1", "obligation_ids": context["obligation_ids"],
-        "branch_id": context["branch_id"], "change_ref": original, "applications": list(applications),
+        **({"branch_id": context["branch_id"]} if "branch_id" in context else {}), "change_ref": original, "applications": list(applications),
         "attempt": {"outcome": outcome, "obstacle_ref": obstacle, "reopen_condition_ref": obstacle},
     }
-    payload = {"summary": summary + f"\n\nOriginal: [{Path(original).name}]({os.path.relpath(original, folder)}).",
-               "delta": delta, "finding_refs": list(nominations)}
+    if "branch_id" in delta:
+        summary += f"\n\nOriginal: [{Path(original).name}]({os.path.relpath(original, folder)})."
+    payload = {"summary": summary, "delta": delta, "finding_refs": list(nominations)}
     if applications:
-        frozen = read_json(root, context["route_context"]["ref"])
+        frozen = context.get("scope") or read_json(root, context["route_context"]["ref"])
         prepare_delta_payload(root, delta, {row["id"]: row for row in frozen["obligations"]},
                               local_result_ref=result_ref)
     saved = {"schema_version": "research_reporter/v1", "producer": "host",
@@ -630,7 +635,7 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
     request_ref = str(folder / "reporter_request.json")
     compact = standard_research(root)
     version = "research_reporter_request/v3" if compact else "research_reporter_request/v1"
-    route = read_json(root, context["route_context"]["ref"])
+    route = context.get("scope") or read_json(root, context["route_context"]["ref"])
     # Older frozen work orders did not commission scoped standard reviews.
     # Preserve their inputs; no absent review field can authorize a new use.
     route = {**route, "review_obligation_ids": route.get("review_obligation_ids", [])}
@@ -673,7 +678,7 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
         task_inputs = context["required_refs"]
         optional = list(context["archive_refs"])
         focused = standard_workflow(root)
-        route_ref = context["route_context"]["ref"]
+        route_ref = context.get("route_context", {}).get("ref")
         if focused:
             # Frozen aliases preserve the exact statement/scope dispatched to the author.
             scopes = {
@@ -690,7 +695,9 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
             ]
             if context.get("assignment_ref"):
                 task_inputs.append(context["assignment_ref"])
-            optional.extend((*context["required_refs"], route_ref))
+            optional.extend(context["required_refs"])
+            if route_ref:
+                optional.append(route_ref)
             required = [
                 r
                 for r in originals
@@ -773,7 +780,7 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
                 "execution_mode": mode,
                 **handoff,
                 "obligation_ids": context["obligation_ids"],
-                "branch_id": context["branch_id"],
+                **({"branch_id": context["branch_id"]} if "branch_id" in context else {}),
                 "original_refs": originals,
                 **({"manuscript_refs": [r for r in submitted if r in originals]} if compact else
                    {"manuscript_refs": [r for r in result.get("manuscript_refs", ()) if r in originals]}
@@ -839,7 +846,7 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
                 checked_bindings=frozen_bindings,
             )
             if (
-                delta["branch_id"] != request["branch_id"]
+                delta.get("branch_id") != request.get("branch_id")
                 or delta["obligation_ids"] != request["obligation_ids"]
             ):
                 raise ValueError("retain the assigned branch and obligation identities")

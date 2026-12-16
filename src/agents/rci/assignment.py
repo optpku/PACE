@@ -63,7 +63,7 @@ def build_rci_handler(*, llm, workdir):
             if "rci_lookup_refs" in frozen:
                 # The execution copy of decision.input_refs includes every frozen
                 # prerequisite. Its membership cannot identify a Director citation.
-                route = json.loads((root / frozen["route_context"]["ref"]).read_text())
+                route = frozen.get("scope") or json.loads((root / frozen["route_context"]["ref"]).read_text())
                 aliases = {row["source_ref"]: row["ref"] for row in frozen["bindings"]}
                 passages = []
                 for node in route["obligations"]:

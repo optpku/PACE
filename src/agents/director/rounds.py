@@ -77,8 +77,9 @@ def _coerce_persisted_decision(
     )
     if "stop_reason" in value:
         fields.add("stop_reason")
-    if "review_uses" not in value:
-        fields.discard("review_uses")
+    for optional in ("review_uses", "branch_id"):
+        if optional not in value:
+            fields.discard(optional)
     expected_fields = fields | {"schema_version", "round_index"}
     if "final_assembly" in value:
         expected_fields.add("final_assembly")

@@ -63,6 +63,8 @@ def director_archive_refs(root: Path, *, index=None) -> tuple[str, ...]:
     for route in index.get("routes", {}).values():
         refs.extend((route["ref"], route.get("relations_ref", "")))
     for attempt in index["attempts"]:
+        for review in attempt.get("manuscripts", []):
+            refs.extend((review["original_ref"], review.get("review_ref", "")))
         refs.extend(
             (
                 attempt["change_ref"],
@@ -207,11 +209,12 @@ def director_decision_inputs(
         for p in (root / work_ref(root)).glob("*/agent_result.json")
     )
     brief = research_brief(root, focused=focused, expand=expand, recent_refs=input_refs, index=index)
-    if shared_research(root):
+    methods_only = shared_research(root, methods_only=True)
+    if not methods_only and shared_research(root):
         brief += research_graph.brief(root, index)
     if framing_warning:
         brief += "\n" + framing_warning
-    if standard and (root / FINDINGS_STATE_REF).is_file():
+    if standard and not methods_only and (root / FINDINGS_STATE_REF).is_file():
         # An independently reviewed supplement can change the next task before a
         # cumulative edition exists. Its receipt alone defines the scope of reuse.
         history = read_json(root, FINDINGS_STATE_REF)["publications"]
@@ -239,23 +242,24 @@ def director_decision_inputs(
         ),
         "memory_enabled": enabled(root),
         "brief": brief,
-        "obligation_versions": {
-            key: row["version"] for key, row in index["obligations"].items()
-        },
-        "obligation_branches": {key: row["branch_id"] for key, row in index["obligations"].items()},
-        **({"open_obligations": {key: row["branch_id"] for key, row in index["obligations"].items()
-                                 if row["status"] == "OPEN"}} if standard else {}),
-        "route": index.get("current_route", {}),
-        **({"routes": {branch: route["ref"] for branch, route in index.get("routes", {}).items()}}
-           if standard else {}),
+        **({"claim_ids": sorted(index["obligations"])} if methods_only else {
+            "obligation_versions": {
+                key: row["version"] for key, row in index["obligations"].items()
+            },
+            "obligation_branches": {key: row["branch_id"] for key, row in index["obligations"].items()},
+            **({"open_obligations": {key: row["branch_id"] for key, row in index["obligations"].items()
+                                     if row["status"] == "OPEN"}} if standard else {}),
+            "route": index.get("current_route", {}),
+            **({"routes": {branch: route["ref"] for branch, route in index.get("routes", {}).items()}}
+               if standard else {}),
+        }),
         "has_math_handoff": has_math_handoff,
         "recent_math_refs": list(dict.fromkeys(recent_math_refs)),
         "rci_attempts": [
             {
                 key: attempt[key]
-                for key in (
-                    "research_problem_ref", "branch_id", "obligation_versions", "result_ref"
-                )
+                for key in (("research_problem_ref", "obligation_ids", "result_ref") if methods_only else
+                            ("research_problem_ref", "branch_id", "obligation_versions", "result_ref"))
             }
             for attempt in index["attempts"]
             if attempt.get("research_problem_ref")
@@ -276,10 +280,16 @@ def _validated_snapshot(root: Path, context_ref: str) -> tuple[dict, dict]:
         raise ValueError("unsupported research context")
     for row in context["bindings"]:
         check_binding(root, row)
-    check_binding(root, context["route_context"])
-    frozen = read_json(root, context["route_context"]["ref"])
-    if (context["branch_id"] != frozen["branch_id"]
-            or context["obligation_ids"] != [row["id"] for row in frozen["obligations"]]):
+    if "scope" in context:
+        if not shared_research(root, methods_only=True):
+            raise ValueError("claim assignment requires a method graph snapshot")
+        frozen = context["scope"]
+    else:
+        check_binding(root, context["route_context"])
+        frozen = read_json(root, context["route_context"]["ref"])
+        if context["branch_id"] != frozen["branch_id"]:
+            raise ValueError("assignment scope differs from the frozen work order")
+    if context["obligation_ids"] != [row["id"] for row in frozen["obligations"]]:
         raise ValueError("assignment scope differs from the frozen work order")
     check_binding(root, frozen["target"])
     for obligation in frozen["obligations"]:
@@ -308,6 +318,8 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
         if context["decision_hash"] != digest(decision.to_json()):
             raise ValueError("frozen decision differs from assignment")
         return context
+    if decision.agent_id == "planner" and shared_research(root):
+        raise ValueError("Planner is unavailable in shared research")
     index = load_index(root)
     check_binding(root, index["target"])
     ids = list(decision.obligation_ids) or ["target"]
@@ -330,6 +342,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
     if local_research:
         _pin_finding_versions(root, selected)
     work_sources = set(selected)
+    methods_only = shared_research(root, methods_only=True)
     related = set(ids)
     pending = list(ids)
     while pending:
@@ -461,7 +474,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
         obligation_ids = set(attempt["obligation_ids"])
         same_task = (
             bool(obligation_ids.intersection(ids))
-            or attempt["branch_id"] == decision.branch_id
+            or (not methods_only and attempt["branch_id"] == decision.branch_id)
         )
         obstacle = attempt["attempt"]["obstacle_ref"]
         if focused and decision.agent_id in {"rci", "planner"}:
@@ -474,7 +487,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
                 same_task = (
                     attempt.get("research_problem_ref") == decision.research_problem_ref
                 )
-            else:
+            elif not methods_only:
                 same_task = attempt["branch_id"] == decision.branch_id
             if same_task:
                 latest_obstacle = notes
@@ -486,7 +499,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
             (selected if same_task else archives).append(obstacle)
         versions = attempt.get("obligation_versions", {})
         if same_task and any(
-            versions.get(i) == index["obligations"][i]["version"]
+            methods_only or versions.get(i) == index["obligations"][i]["version"]
             for i in related & obligation_ids
         ):
             latest_change = attempt["change_ref"]
@@ -623,26 +636,32 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
         aliases[original] = ref
         if original in selected:
             required.append(ref)
-    route_ref = str(folder / "route_context.json")
-    frozen_route = {**route, "ref": aliases.get(route.get("ref"), route.get("ref", ""))}
-    if route.get("relations_ref"):
-        frozen_route["relations_ref"] = aliases[route["relations_ref"]]
-    route_context = {
-        "schema_version": "route_context/v1",
-        "route": frozen_route,
+    scope = {
         "work_order": decision.prompt_brief,
         "critic_derivations": critic_notes,
-        "target": binding(root, work_ref(root, "input/target_contract.json")),
-        "branch_id": decision.branch_id or "b-target",
+        "target": index["target"],
         "obligations": [index["obligations"][i] for i in ids],
-        "related_versions": {
-            i: index["obligations"][i]["version"] for i in sorted(related)
-        },
     }
+    if methods_only:
+        # A method relates claims. It never decides which other claims the
+        # specialist must assume or which uses a verifier may approve.
+        scope["obligations"] = [
+            {k: row[k] for k in ("id", "kind", "status", "statement_ref", "scope_ref", "statement_locator",
+                                "scope_locator", "bindings", "version") if k in row}
+            for row in scope["obligations"]
+        ]
+    else:
+        frozen_route = {**route, "ref": aliases.get(route.get("ref"), route.get("ref", ""))}
+        if route.get("relations_ref"):
+            frozen_route["relations_ref"] = aliases[route["relations_ref"]]
+        scope.update(
+            schema_version="route_context/v1", route=frozen_route, branch_id=decision.branch_id or "b-target",
+            related_versions={i: index["obligations"][i]["version"] for i in sorted(related)},
+        )
     if focused and decision.agent_id in {"research", "rci", "prover"}:
-        route_context["review_obligation_ids"] = [
+        scope["review_obligation_ids"] = [
             row["id"]
-            for row in route_context["obligations"]
+            for row in scope["obligations"]
             if (row["kind"] == "TARGET_REQUIRED" and row["status"] == "OPEN")
             or decision.next_step_kind == "REASSESS"
         ]
@@ -651,10 +670,10 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
             raise ValueError("Bound review uses require the standard research protocol")
         # These are commissioned checks, not grants of applicability. All refs
         # were bound above before the author (or a parallel companion) started.
-        route_context["review_uses"] = [{"obligation_id": ident, **({"premise_refs": [aliases[r] for r in refs]} if refs is not None else {})}
+        scope["review_uses"] = [{"obligation_id": ident, **({"premise_refs": [aliases[r] for r in refs]} if refs is not None else {})}
                                         for ident, refs in decision.review_uses]
-        route_context["review_obligation_ids"] = list(dict.fromkeys([
-            *route_context["review_obligation_ids"], *(i for i, _ in decision.review_uses)
+        scope["review_obligation_ids"] = list(dict.fromkeys([
+            *scope["review_obligation_ids"], *(i for i, _ in decision.review_uses)
         ]))
         # With no finer DAG claim, the commissioned inference is the scope.
         # Freeze this before the author runs or another task revises the graph.
@@ -664,14 +683,19 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
                 and all(key == "target" or row["status"] != "OPEN"
                         for key, row in index["obligations"].items())
                 and (prompt_root(root) / "finding_verifier/work_order_use.md").is_file()):
-            route_context["application_scope_ref"] = assignment_ref
+            scope["application_scope_ref"] = assignment_ref
     if target_progress is not None:
-        route_context["target_progress"] = target_progress
+        scope["target_progress"] = target_progress
         if decision.next_step_kind in ROUTE_UPDATES:
-            route_context["change_refs"] = [
+            scope["change_refs"] = [
                 aliases[ref] for ref in decision.change_refs
             ]
-    _write_json_atomic(root / route_ref, route_context)
+    if methods_only:
+        assignment_scope = {"scope": scope}
+    else:
+        route_ref = str(folder / "route_context.json")
+        _write_json_atomic(root / route_ref, scope)
+        assignment_scope = {"route_context": binding(root, route_ref), "branch_id": scope["branch_id"]}
     context = {
         "schema_version": "research_context/v1",
         "assignment_ref": assignment_ref,
@@ -680,14 +704,13 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
         **({"strengthening_base": base} if base else {}),
         **({"direct_progress": True}
            if decision.agent_id in {"research", "rci"} and (decision.next_step_kind in {"CONTINUE", "STRENGTHEN", "LOCAL_REVIEW"}
-                or (decision.next_step_kind == "APPLY_EXISTING" and not route_context.get("review_obligation_ids")))
+                or (decision.next_step_kind == "APPLY_EXISTING" and not scope.get("review_obligation_ids")))
            and standard else {}),
         "required_refs": list(dict.fromkeys(required)),
         **({"rci_lookup_refs": [aliases[r] for r in rci_lookup]} if local_rci else {}),
         "archive_refs": [aliases[r] for r in archives if aliases[r] not in required],
         "bindings": bindings,
-        "route_context": binding(root, route_ref),
-        "branch_id": route_context["branch_id"],
+        **assignment_scope,
         "obligation_ids": ids,
     }
     _write_json_atomic(root / context_ref, context)
@@ -722,9 +745,11 @@ def validate_research_delivery(
     if result["agent_id"] == "framer" and standard_research(root):
         from pace.contracts.research.memory import prepare_outcomes
 
-        return prepare_outcomes(root, result["deliverable_ref"], index["obligations"])
+        return prepare_outcomes(root, result["deliverable_ref"], index["obligations"], methods_only="scope" in context)
     payload = {}
     if result["agent_id"] == "planner":
+        if shared_research(root):
+            raise ValueError("Planner is unavailable in shared research")
         ref = str(folder / "route_relations.json")
         route = prepare_route(root, ref, obligations, scoped_versions=standard_research(root))
         branch = context["branch_id"]
@@ -747,7 +772,7 @@ def validate_research_delivery(
 
     result_ref = str(folder / "agent_result.json")
     handoff = restore_reporter_delivery(root, result_ref)
-    if shared_research(root):
+    if "scope" not in context and shared_research(root):
         payload["graph_summary"] = handoff["payload"]["summary"].strip()[:700]
     payload["reporter_ref"] = str(folder / "reporter_result.json")
     if "review_obligation_ids" in frozen:
@@ -770,7 +795,7 @@ def validate_research_delivery(
                             raise ValueError("local application scope belongs to another assignment")
                         app["work_order_ref"] = scope_ref
     if (
-        delta["branch_id"] != context["branch_id"]
+        delta.get("branch_id") != context.get("branch_id")
         or delta["obligation_ids"] != context["obligation_ids"]
     ):
         raise ValueError("research delta must retain the assigned branch and obligation identities")
@@ -779,5 +804,6 @@ def validate_research_delivery(
         question = result["research_problem_ref"]
         check_source_ownership(root, binding(root, question), local_result_ref=result_ref)
         payload["research_problem_ref"] = question
-    payload["related_versions"] = frozen["related_versions"]
+    if "related_versions" in frozen:
+        payload["related_versions"] = frozen["related_versions"]
     return payload

@@ -6,7 +6,7 @@ not a new mathematical investigation, long report, or independent review.
 Return the structured receipt; the Host writes `progress.md` and
 `research_delta.json`. Do not write files, search the web or modify evidence.
 
-Keep the assigned obligation IDs and branch. In a few concise sentences state
+Keep the assigned claim IDs. In a few concise sentences state
 what this attempt established or proposed, its hypotheses, its connection to the
 assigned objective, the remaining obstacle, and what would change the next test.
 Link to originals with workspace-relative paths in backticks. Do not duplicate
@@ -37,9 +37,8 @@ consequence or failure point, and any next distinction the author actually
 derived. Keep source locators in the summary and point `change_ref` to the
 current Research manuscript.
 
-The delta has exactly schema_version (`research_delta/v1`), obligation_ids,
-branch_id, change_ref, applications, and attempt. Cite the original handoff in
-change_ref. Applications have id, obligation_id, argument_ref, premise_refs.
+Follow the receipt schema. Cite the original handoff in change_ref. Each
+application identifies a claim, an argument and its precise premises.
 Combine derivations only when their obligation, manuscript and exact premises
 coincide. Distinct premise sets require distinct applications.
 For a Prover handoff, argument_ref must be the original complete candidate,

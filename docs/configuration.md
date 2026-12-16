@@ -455,8 +455,8 @@ remain explicit writing tasks.
 A direct handoff saves a Host-produced receipt and uses the same recovery
 and progress projections. A positive `STRENGTHEN` handoff queues independent
 review of the addendum and its bridge to the bound original.
-On new standard research turns, the Host supplies the assigned branch,
-obligations and any unambiguous original. The Reporter gives the outcome,
+On new standard research turns the work order identifies claims and any
+unambiguous original. The Reporter gives the outcome,
 summary, and any proposed applications. A manuscript nomination names the
 decision that requires independent review now. The Host expands the receipt
 into the usual versioned `research_delta.json` for memory and recovery.

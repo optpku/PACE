@@ -89,6 +89,8 @@ def propose(engine, state, manifest, completed, free, control_context):
             _write_json_atomic(frozen, {"instructions": instructions + brief(engine.workdir), "capacity": capacity})
         request = _read_json(frozen)
         instructions = request["instructions"]
+        if "claim_ids" in inputs:
+            inputs["brief"] = ""  # The retry-stable request already contains the current graph.
         # Resume the same Director request if completions were observed in a
         # different order. Never raise a user-reduced concurrency or budget cap.
         capacity = min(request.get("capacity", capacity), engine.max_parallel_agents, left,
@@ -103,7 +105,7 @@ def propose(engine, state, manifest, completed, free, control_context):
         validate_director_reference_bindings(decision, engine.workdir)
         for task in tasks:
             error = next(director_obligation_errors(
-                task, inputs["obligation_versions"], inputs["obligation_branches"], root=engine.workdir), None)
+                task, inputs, root=engine.workdir), None)
             if error:
                 raise error
         return tasks

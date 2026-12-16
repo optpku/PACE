@@ -37,7 +37,7 @@ def standard_research(workdir: Path) -> bool:
 _SHARED_GUIDE = "prompts/director/shared_research.md"
 
 
-def shared_research_snapshot(workdir: Path) -> bool:
+def shared_research_snapshot(workdir: Path, *, methods_only=False) -> bool:
     """Choose roles from the owning turn even before its execution policy is written."""
     folder = prompt_root(workdir).parent
     path = folder / "manifest.json"
@@ -48,14 +48,14 @@ def shared_research_snapshot(workdir: Path) -> bool:
         return False
     if not (folder / _SHARED_GUIDE).is_file():
         raise ValueError(f"resource snapshot is incomplete: {_SHARED_GUIDE}")
-    return True
+    return not methods_only or manifest.get("research_graph") == "methods"
 
 
-def shared_research(workdir: Path) -> bool:
+def shared_research(workdir: Path, *, methods_only=False) -> bool:
     """Only research tasks in a graph-enabled turn can use its tools."""
     policy = Path(workdir) / work_ref(workdir, "state/research_execution_policy.json")
     return (policy.is_file() and json.loads(policy.read_text())["mode"] == "research"
-            and shared_research_snapshot(workdir))
+            and shared_research_snapshot(workdir, methods_only=methods_only))
 
 
 def rci_local_handoff_template(workdir: Path) -> str | None:
@@ -208,6 +208,7 @@ def materialize_run_resources(
         }
         if resource_variant == "standard":
             manifest["research_handoff"] = "decision/v5"
+            manifest["research_graph"] = "methods"
         (temporary / "manifest.json").write_text(
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
         )
@@ -236,6 +237,10 @@ def validate_resource_snapshot(destination: Path, *, resource_variant: str) -> N
     files = manifest.get("files")
     if not isinstance(files, list) or not all(isinstance(ref, str) for ref in files):
         raise ValueError("invalid resource snapshot file list")
+    if "research_graph" in manifest and (
+        manifest["research_graph"] != "methods" or not standard or _SHARED_GUIDE not in files
+    ):
+        raise ValueError("invalid method graph snapshot")
     if standard and _SHARED_GUIDE in files:
         required.update({"prompts/director/catalog.md", "prompts/director/dispatch.md"})
         if "prompts/director/calling/planner.md" in files:

@@ -386,7 +386,7 @@ class AssignmentExecutor:
             return (
                 *context["required_refs"],
                 self._round_ref(round_index, "assignment/context.json"),
-                context["route_context"]["ref"],
+                *((context["route_context"]["ref"],) if "route_context" in context else ()),
             )
         return refs
 

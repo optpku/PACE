@@ -405,7 +405,7 @@ def _route_field_errors(root: Path, data) -> list[dict]:
     return errors + _reference_field_errors(root, data)
 
 
-def prepare_outcomes(root: Path, ref: str, known: dict) -> dict:
+def prepare_outcomes(root: Path, ref: str, known: dict, *, methods_only=False) -> dict:
     """Register only the optional outcome graph. A brief alone changes no route."""
     path = public_file(root, ref)
     try:
@@ -420,6 +420,8 @@ def prepare_outcomes(root: Path, ref: str, known: dict) -> dict:
             if not isinstance(item, dict):
                 raise ValueError("each outcome needs an id and completion_target")
             ident = item.get("id")
+            if methods_only and isinstance(ident, str) and (ident == "*" or re.fullmatch("[gmf]-[0-9a-f]{16}", ident)):
+                raise ValueError("outcome ID reserved for a graph contribution")
             if not isinstance(ident, str) or not ident.strip() or ident != ident.strip() or ident in known:
                 raise ValueError(f"expected a new outcome id, got {ident!r}")
             if not isinstance(item.get("completion_target"), str) or not item["completion_target"].strip():
@@ -436,6 +438,9 @@ def prepare_outcomes(root: Path, ref: str, known: dict) -> dict:
             })
         data = {"schema_version": ROUTE_VERSION, "change_ref": ref, "obligations": rows}
         graph = _prepare_route(root, ref, known, data, scoped_versions=True)
+        if methods_only:
+            for node in graph["obligations"]:
+                del node["parent_ids"], node["branch_id"]
         return {"outcomes": graph["obligations"]}
     except ValueError as exc:
         # Keep the original brief readable. Never publish part of a malformed graph.
@@ -926,17 +931,15 @@ def prepare_delta_payload(
     local_result_ref: str,
     checked_bindings: dict[str, dict] | None = None,
 ) -> dict:
-    if set(data) != {
-        "schema_version",
-        "obligation_ids",
-        "branch_id",
-        "change_ref",
-        "applications",
-        "attempt",
-    }:
-        raise ValueError(
-            "research_delta requires schema_version, obligation_ids, branch_id, change_ref, applications, attempt"
-        )
+    fields = {"schema_version", "obligation_ids", "change_ref", "applications", "attempt"}
+    if "branch_id" in data:
+        fields.add("branch_id")
+    else:
+        from pace.runtime.prompts import shared_research
+        if not shared_research(root, methods_only=True):
+            raise ValueError("branch_id required")
+    if set(data) != fields:
+        raise ValueError("research_delta requires " + ", ".join(sorted(fields)))
     if data["schema_version"] != "research_delta/v1":
         raise ValueError("unsupported research delta")
     check_reference_fields(root, data)
@@ -950,7 +953,7 @@ def prepare_delta_payload(
     ids = identifiers(data["obligation_ids"], "obligation_ids")
     if any(x not in obligations for x in ids):
         raise ValueError("delta references an unknown obligation")
-    if not isinstance(data["branch_id"], str) or not data["branch_id"].strip():
+    if "branch_id" in data and (not isinstance(data["branch_id"], str) or not data["branch_id"].strip()):
         raise ValueError("branch_id required")
     change = bind(data["change_ref"])
     check_source_ownership(root, change, local_result_ref=local_result_ref)
@@ -1024,5 +1027,5 @@ def prepare_delta_payload(
         **data,
         "change": change,
         "applications": apps,
-        "obligation_versions": {i: obligations[i]["version"] for i in ids},
+        **({"obligation_versions": {i: obligations[i]["version"] for i in ids}} if "branch_id" in data else {}),
     }

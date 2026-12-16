@@ -201,7 +201,7 @@ from a checked implication that advances an obligation of the original target.
 Keep the remaining connection to the original target explicit.
 
 Once the next bounded mathematical task is selected, dispatch it directly. Use the
-closest existing obligation, or target with b-target, and describe a temporary
+closest existing claim, or target, and describe a temporary
 subproblem in prompt_brief. Use the available scheduling tools and the current specialist catalog.
 When the available arguments cover the literal request, use the Prover calling guide for whole-target assembly. Keep provisional results and their assumptions
 available for exploration and assembly. Closing a formal obligation still

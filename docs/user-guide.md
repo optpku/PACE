@@ -208,13 +208,12 @@ An RCI assignment states the fixed question, the one gap to address and its retu
 
 ## Research memory and task context
 
-Each research task freezes its required inputs,
-on-demand archives and its route version under `roundN/assignment/`. Resume checks
-those versions before continuing; later route edits do not change saved inputs.
-Director can dispatch a clear next task under the root target or a registered
-obligation. New standard research turns use a shared graph. The Director owns
-planning and can propose a method and assign its premises in one decision.
-Weak turns and earlier turns with a frozen Planner retain that specialist.
+In new standard research turns, Director can propose a method and assign
+its premises in one decision. Each ticket names the claims it investigates.
+The default is `target`. A question has one statement in `questions/`.
+Reuse its ID across methods. Give a changed statement a new ID. The assignment
+records the selected claims, inputs and review scope in `assignment/context.json`.
+Resume checks the bound sources. Weak and earlier turns use their saved protocols.
 
 A claim is a node. Each method explains how a group of premises jointly
 implies the claim. Methods can share premises or offer different proofs.
@@ -237,14 +236,21 @@ updates = search_memory(kind="graph", focus=bound, after=page["cursor"])
 These examples describe model tools. Use a returned claim ID in `obligation_ids`
 or reuse it in another method. Omit `premises` to post a finding. Supply a
 `statement` to create a narrower question, or `reply_to` for a response to a
-finding on the same subject. Focus a query on a claim, method or `*`. Use
-`next_offset` for more results. The cursor tracks new posts. Each query also
-shows current scoped reviews and recent committed attempts.
+finding on the same subject. Focus a query on a claim, method or `*`. The `used_by` field lists every method using the claim and its conclusion.
+A question raised in a finding becomes a premise only when a method uses it.
 
-Host records publications in the turn event journal. New reads see new posts,
-including those published before a batch ends. Prior Responses exchanges
-retain their original tool results on resume. The Host binds an assigned
-question to its exact statement. Only a reviewed original can justify reuse.
+Posts appear as peers work. Each committed handoff adds one entry to
+`recent_attempts`, even if the author never posted. The entry links the assigned
+task, original, reported outcome and any obstacle or reopening condition.
+A delivery with no reported claim records only delivery. Manuscript checks
+describe the original. Application checks name a claim, argument and premises.
+Only independent verification can establish a use. Whole-target coverage
+is determined separately by the Auditor and Kernel.
+
+Use `next_offset` to finish a page sequence before advancing the cursor.
+Use `after` for new posts, handoffs and application reviews on that focus.
+Omit it to see current evidence holds and manuscript checks. Resume reuses
+prior tool replies and rebuilds attempts from the same committed receipts.
 An objection highlights the affected inference and leaves independent methods
 available. When two consecutive decisions revisit an open claim without a
 checked advance, Director is prompted to reconsider what the consumer needs.
@@ -261,13 +267,8 @@ retain only their supplied statement and permitted assumptions.
 applications and independent reviews. It is a rebuildable search index, never a
 substitute for the source proof. A checked local theorem and its applicability
 to the current obligation are separate. Application reviews may accept a use
-without creating another result number. After three mathematical attempts without progress on the literal target, the
-Director considers the missing bridge. Local results reset the counter for the
-specific subproblem. A checked use for the target or one of its declared
-requirements, or an evidence-backed revision of a required dependency, resets
-the target counter. Missing-input attempts do not count. In standard research,
-Director uses this assessment to choose what to prove
-next and dispatches a known derivation to Research or a new mechanism to RCI.
+without creating another result number. Director can dispatch a known
+derivation to Research or a new mechanism to RCI.
 Director can start again from the original goal, weaken an intermediate
 requirement or continue a method with new evidence.
 

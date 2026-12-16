@@ -130,7 +130,7 @@ consumer open. Check each required outcome against the literal target.
 For one actionable proof step, dispatch the derivation to Research or a new
 mechanism to RCI. If the live approaches share the same next lemma or a cheap
 test would decide between them, commission that step first. Use the closest
-registered obligation, or target with b-target if no closer node exists.
+registered claim, or target if no closer node exists.
 
 When independent first steps are clear you can launch them immediately.
 At a bottleneck, locate the exact use of the disputed claim. Could a weaker
