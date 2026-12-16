@@ -91,9 +91,7 @@ def validate_receipt(root, directory, phase, payload, *, inputs, routing, change
     issues = []
 
     def error(key, message, reason="phase_receipt_invalid"):
-        issues.append(
-            {"json_pointer": f"/{key}", "message": message, "reason_code": reason}
-        )
+        issues.append({"json_pointer": f"/{key}", "message": message, "reason_code": reason})
 
     artifacts = set(output_names(phase, single_original=single_original))
     for key, ref in host_receipt_fields(
@@ -105,11 +103,7 @@ def validate_receipt(root, directory, phase, payload, *, inputs, routing, change
             and path.name in artifacts
             and (not path.is_file() or not path.read_bytes().strip())
         ):
-            error(
-                key,
-                f"Write the mathematical manuscript at {ref}.",
-                "phase_artifact_missing",
-            )
+            error(key, f"Write the mathematical manuscript at {ref}.", "phase_artifact_missing")
 
     if action == "LOCAL_REPAIR" and not (payload.get("gap_id") or "").strip():
         error("gap_id", "Name the specific gap; reuse its previous ID when it recurs.")
@@ -132,23 +126,11 @@ def validate_receipt(root, directory, phase, payload, *, inputs, routing, change
         if base is not None and (
             base not in inputs.get("MECHANISM", ()) or (assigned and base != assigned)
         ):
-            error(
-                "base_mechanism_ref",
-                "Select the mechanism being repaired from the supplied files.",
-            )
-    elif action == "REUSE":
-        if payload.get("existing_candidate_ref") not in inputs.get(
-            "RELATED_CANDIDATE", ()
-        ):
-            error(
-                "existing_candidate_ref",
-                "Select an exact RELATED_CANDIDATE input file.",
-            )
+            error("base_mechanism_ref", "Select the mechanism being repaired from the supplied files.")
+    elif action == "REUSE" and payload.get("existing_candidate_ref") not in inputs.get("RELATED_CANDIDATE", ()):
+        error("existing_candidate_ref", "Select an exact RELATED_CANDIDATE input file.")
     supplied = {ref for refs in inputs.values() for ref in refs}
     for index, ref in enumerate(payload.get("dependency_refs", ())):
         if ref not in supplied or is_rci_critic_material(ref):
-            error(
-                f"dependency_refs/{index}",
-                "Select a supplied, independently checkable premise.",
-            )
+            error(f"dependency_refs/{index}", "Select a supplied, independently checkable premise.")
     return issues

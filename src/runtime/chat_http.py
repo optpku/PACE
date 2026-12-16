@@ -55,19 +55,13 @@ class _HTTPSConnection(_ObservedConnection, http.client.HTTPSConnection):
     pass
 
 
-class _HTTPHandler(urllib.request.HTTPHandler):
+class _ObservedHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
     def __init__(self, attempt):
         super().__init__()
         self.attempt = attempt
 
     def http_open(self, req):
         return self.do_open(partial(_ObservedConnection, attempt=self.attempt), req)
-
-
-class _HTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, attempt):
-        super().__init__()
-        self.attempt = attempt
 
     def https_open(self, req):
         return self.do_open(partial(_HTTPSConnection, attempt=self.attempt), req)
@@ -128,7 +122,7 @@ class HTTPAttempt:
             return self._run(request, key)
 
     def _run(self, request, key):
-        opener = urllib.request.build_opener(_HTTPHandler(self), _HTTPSHandler(self))
+        opener = urllib.request.build_opener(_ObservedHandler(self))
         try:
             response = opener.open(request, timeout=self.remaining())
         except urllib.error.HTTPError as exc:

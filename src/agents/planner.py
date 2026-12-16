@@ -4,41 +4,18 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 from pace.agents.director.context import task_context
-from pace.agents.prompt_composer import (
-    build_specialist_assembly,
-    compact_planner,
-    delivery_instruction,
-    specialist_instructions,
-)
+from pace.agents.prompt_composer import build_specialist_assembly, compact_planner, delivery_instruction
 from pace.runtime.prompts import render_prompt_template, scope_aware_dispatch, standard_research
 
 
-def build_instructions(
-    *, workdir: Path, resources: Path, mode: str | None = None
-) -> str:
-    return specialist_instructions(
-        workdir=workdir,
-        role="PLANNER",
-        resources=resources,
-        role_ref="planner/role.md",
-    )
-
-
-def build_prompt(
-    *,
-    workdir: Path,
-    decision: Any,
-    target_contract_id: str,
-    output_ref: str,
-    manifest_ref: str,
-):
+def build_prompt(*, workdir, decision, output_ref, target_contract_id, manifest_ref, frozen=None):
     extra_inputs, extra_task, revision_ref = (), "", ""
     from pace.contracts.research.memory import read_json
 
-    frozen = task_context(workdir, output_ref)
+    if frozen is None:
+        frozen = task_context(workdir, output_ref)
     base = read_json(workdir, frozen["route_context"]["ref"])["route"].get("ref", "") if frozen else ""
     # Frozen older work orders encoded the kind of REPLAN in their prose.
     scoped = scope_aware_dispatch(workdir)
@@ -59,19 +36,10 @@ def build_prompt(
     if scoped:
         delivery += f"\nAssigned DAG operation: {decision.next_step_kind}."
     return build_specialist_assembly(
-        frozen=frozen,
-        workdir=workdir,
-        decision=decision,
-        target_contract_id=target_contract_id,
-        output_ref=output_ref,
-        manifest_ref=manifest_ref,
-        role_ref="planner/role.md",
-        extra_inputs=extra_inputs,
-        extra_task=extra_task,
-        delivery_task=delivery,
-        revision_ref=revision_ref,
+        workdir=workdir, decision=decision, output_ref=output_ref, manifest_ref=manifest_ref,
+        target_contract_id=target_contract_id, frozen=frozen, extra_task=extra_task,
+        extra_inputs=extra_inputs, delivery_task=delivery, revision_ref=revision_ref,
     )
-
 
 
 def build_delivery_instructions(
@@ -103,11 +71,7 @@ def build_delivery_instructions(
         return render_prompt_template(
             "planner/relations.md", workdir=workdir, common=common, folder=Path(output_ref).parent
         )
-    route = {
-        "schema_version": "route_relations/v1",
-        "change_ref": output_ref,
-        "obligations": [],
-    }
+    route = {"schema_version": "route_relations/v1", "change_ref": output_ref, "obligations": []}
     return render_prompt_template(
         "planner/delivery.md",
         workdir=workdir,

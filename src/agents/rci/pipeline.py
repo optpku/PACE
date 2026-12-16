@@ -159,12 +159,7 @@ class RciPipeline:
         anchor = {"TARGET_ANCHOR": target_anchor_ref, "WORK_ITEM": work_item_ref}
 
         def research_inputs():
-            return {
-                **anchor,
-                "CANDIDATE": candidate,
-                "SOURCE": source_refs,
-                "EVIDENCE": evidence,
-            }
+            return {**anchor, "CANDIDATE": candidate, "SOURCE": source_refs, "EVIDENCE": evidence}
 
         critic_actions = ("LOCAL_REPAIR", "ROUTE_DECISION", "HANDOFF") if compact else ()
 
@@ -217,11 +212,7 @@ class RciPipeline:
                 if next_phase == "MECHANISM_EXPLORER":
                     proposal = call(
                         next_phase,
-                        {
-                            **research_inputs(),
-                            "MECHANISM": tuple(mechanisms),
-                            "BASE_MECHANISM": base,
-                        },
+                        {**research_inputs(), "MECHANISM": tuple(mechanisms), "BASE_MECHANISM": base},
                         routing={
                             "candidate_ref": candidate,
                             "base_mechanism_ref": base,
@@ -261,9 +252,7 @@ class RciPipeline:
                 if not candidate:
                     actions = ("PROPOSE_CONJECTURE", "HANDOFF")
                 elif not mechanisms:
-                    actions = tuple(
-                        action for action in actions if action != "REVIEW_MECHANISM"
-                    )
+                    actions = tuple(action for action in actions if action != "REVIEW_MECHANISM")
                 decision = call(
                     next_phase,
                     {
@@ -283,9 +272,7 @@ class RciPipeline:
                     break
                 if action == "PROPOSE_CONJECTURE":
                     draft = decision["candidate_ref"]
-                    related = tuple(
-                        dict.fromkeys(ref for ref in (*alternatives, candidate) if ref)
-                    )
+                    related = tuple(dict.fromkeys(ref for ref in (*alternatives, candidate) if ref))
                     review = call(
                         "CANDIDATE_CRITIC",
                         {
@@ -338,11 +325,7 @@ class RciPipeline:
             reason = exc.reason_code or "rci_interface_failed"
             if reason not in {"required_input_missing", "required_input_file_missing"}:
                 status = "INTERFACE_FAILED"
-            failure = {
-                "phase": exc.phase,
-                "message": str(exc),
-                "diagnostics": exc.diagnostics,
-            }
+            failure = {"phase": exc.phase, "message": str(exc), "diagnostics": exc.diagnostics}
 
         outcome = attempt / "outcome.json"
         _write_json_atomic(

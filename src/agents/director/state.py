@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
-from dataclasses import field as dataclass_field
-from pathlib import Path, PureWindowsPath
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 DIRECTOR_LED_STATE_SCHEMA_VERSION = "director_led_state/v2"
@@ -17,52 +15,20 @@ DIRECTOR_LED_ROUND_SCHEMA_VERSION = "director_led_round/v1"
 DIRECTOR_LED_ASSIGNMENT_SCHEMA_VERSION = "director_assignment/v1"
 
 
-DIRECTOR_LED_VERIFICATION_FIELDS = frozenset(
-    {
-        "schema_version",
-        "round_index",
-        "specialist_result_ref",
-        "verification",
-    }
-)
+_OPTIONAL_FIELDS = {"accepted_candidate_refs", "last_batch_result_ref", "last_batch_result_sha256"}
+_REFERENCE_LISTS = ("completed_result_refs", "accepted_candidate_refs")
+_COUNTERS = ("round_index", "max_proof_states", "proof_states_used")
 
 
-DIRECTOR_LED_VERIFIER_REQUEST_FIELDS = frozenset(
-    {
-        "schema_version",
-        "round_index",
-        "specialist_result_ref",
-        "candidate_ref",
-        "directive_ref",
-        "assignment_ref",
-    }
-)
-
-
-DIRECTOR_LED_STATE_FIELDS = frozenset(
-    {
-        "schema_version",
-        "target_contract_id",
-        "round_index",
-        "max_proof_states",
-        "proof_states_used",
-        "phase",
-        "pending_dispatch_ref",
-        "pending_prompt_ref",
-        "pending_assignment_ref",
-        "pending_verifier_request_ref",
-        "last_assignment_ref",
-        "completed_result_refs",
-        "last_directive_ref",
-        "last_composer_manifest_ref",
-        "last_specialist_result_ref",
-        "last_verification_ref",
-        "diagnostics_ref",
-        "stop_reason",
-        "terminal_result",
-        "candidate_ref",
-    }
-)
+def field_errors(value, fields, optional=()):
+    missing = fields - value.keys()
+    extra = value.keys() - fields - set(optional)
+    errors = []
+    if missing:
+        errors.append(f"missing fields: {sorted(missing)}")
+    if extra:
+        errors.append(f"unexpected fields: {sorted(extra)}")
+    return "; ".join(errors)
 
 
 DIRECTOR_LED_PHASES = frozenset(
@@ -127,54 +93,25 @@ class DirectorLedState:
     last_batch_result_sha256: str = ""
 
     def __post_init__(self) -> None:
-        # Dataclass construction is also a machine-owned state boundary.  The
-        # JSON loader validates these types before construction, but callers
-        # can instantiate the frozen state directly (including finalization
-        # and recovery adapters), so do not let Python coercion change an
-        # identity or round invariant after the object has been accepted.
-        if not isinstance(self.target_contract_id, str):
-            raise ValueError("Director-led target_contract_id must be a string")
-        if isinstance(self.round_index, bool) or not isinstance(self.round_index, int):
-            raise ValueError("Director-led round_index must be an integer")
-        if isinstance(self.max_proof_states, bool) or not isinstance(
-            self.max_proof_states, int
-        ):
-            raise ValueError("Director-led max_proof_states must be an integer")
-        string_fields = (
-            "target_contract_id",
-            "phase",
-            "pending_dispatch_ref",
-            "pending_prompt_ref",
-            "pending_assignment_ref",
-            "pending_verifier_request_ref",
-            "last_assignment_ref",
-            "last_directive_ref",
-            "last_composer_manifest_ref",
-            "last_specialist_result_ref",
-            "last_verification_ref",
-            "diagnostics_ref",
-            "stop_reason",
-            "terminal_result",
-            "candidate_ref",
-            "last_batch_result_ref",
-            "last_batch_result_sha256",
-        )
-        for field_name in string_fields:
+        # Construction and JSON recovery share the same type and phase invariants.
+        for name in _COUNTERS:
+            if type(getattr(self, name)) is not int:
+                raise ValueError(f"Director-led {name} must be an integer")
+        for field in fields(self):
+            field_name = field.name
+            if field_name in _COUNTERS or field_name in _REFERENCE_LISTS:
+                continue
             value = getattr(self, field_name)
             if not isinstance(value, str):
                 raise ValueError(f"Director-led {field_name} must be a string")
             if value and not value.strip():
-                raise ValueError(
-                    f"Director-led {field_name} must not be whitespace-only"
-                )
-        for field_name in ("completed_result_refs", "accepted_candidate_refs"):
+                raise ValueError(f"Director-led {field_name} must not be whitespace-only")
+        for field_name in _REFERENCE_LISTS:
             values = getattr(self, field_name)
             if not isinstance(values, tuple) or any(
                 not isinstance(item, str) or not item.strip() for item in values
             ):
-                raise ValueError(
-                    f"Director-led {field_name} must be a tuple of non-empty strings"
-                )
+                raise ValueError(f"Director-led {field_name} must be a tuple of non-empty strings")
             if len(set(values)) != len(values):
                 raise ValueError(f"{field_name} must be unique")
         if not set(self.accepted_candidate_refs).issubset(self.completed_result_refs):
@@ -187,13 +124,8 @@ class DirectorLedState:
             raise ValueError("Director-led round_index must be non-negative")
         if self.max_proof_states < 1:
             raise ValueError("Director-led max_proof_states must be positive")
-        if (
-            type(self.proof_states_used) is not int
-            or not 0 <= self.proof_states_used <= self.max_proof_states
-        ):
-            raise ValueError(
-                "Director-led proof_states_used must be within the proof budget"
-            )
+        if not 0 <= self.proof_states_used <= self.max_proof_states:
+            raise ValueError("Director-led proof_states_used must be within the proof budget")
         empty_final = (
             self.phase == "FINALIZE"
             and self.terminal_result == "FAILED"
@@ -204,240 +136,94 @@ class DirectorLedState:
                 "ACTIVE_TIME_BUDGET_EXHAUSTED",
             }
         )
-        if self.round_index == 0 and self.phase != "DIRECTOR" and not empty_final:
-            raise ValueError(
-                "round zero requires a pristine Director checkpoint or an explicit pre-dispatch finalization"
-            )
-        if self.round_index == 0 and any(
-            (
-                self.pending_dispatch_ref,
-                self.pending_prompt_ref,
-                self.pending_assignment_ref,
-                self.pending_verifier_request_ref,
-                self.last_assignment_ref,
-                self.completed_result_refs,
-                self.last_batch_result_ref,
-                self.last_directive_ref,
-                self.last_composer_manifest_ref,
-                self.last_specialist_result_ref,
-                self.last_verification_ref,
-                self.diagnostics_ref,
-                self.stop_reason and not empty_final,
-                self.terminal_result and not empty_final,
-                self.candidate_ref,
-            )
-        ):
-            raise ValueError(
-                "Director-led round_index 0 must contain only the initial state"
-            )
+        if self.round_index == 0:
+            if self.phase != "DIRECTOR" and not empty_final:
+                raise ValueError(
+                    "round zero requires a pristine Director checkpoint or an explicit pre-dispatch finalization"
+                )
+            if any(getattr(self, field.name) for field in fields(self) if field.name.endswith("_ref")) or (
+                self.completed_result_refs or (not empty_final and (self.stop_reason or self.terminal_result))
+            ):
+                raise ValueError("Director-led round_index 0 must contain only the initial state")
         if self.terminal_result not in {"", "PASS", "FAILED"}:
             raise ValueError("Director-led terminal_result must be PASS or FAILED")
         terminal_phases = {"FINALIZE", "STOPPED", "FAILED"}
-        active_phases = {"DIRECTOR", "PENDING_SPECIALIST", "PENDING_BATCH", "VERIFY"}
-        if self.phase in active_phases and self.terminal_result:
+        if self.phase not in terminal_phases and self.terminal_result:
             raise ValueError("Director-led active state cannot carry a terminal_result")
         if self.phase == "FINALIZE" and not self.terminal_result:
             raise ValueError("Director-led FINALIZE state requires a terminal_result")
         if self.phase in {"STOPPED", "FAILED"} and self.terminal_result != "FAILED":
-            raise ValueError(
-                f"Director-led {self.phase} state must have terminal_result FAILED"
-            )
-        if self.terminal_result == "PASS" and self.phase != "FINALIZE":
-            raise ValueError("Director-led PASS is only valid in the FINALIZE phase")
-        if self.terminal_result == "FAILED" and self.phase not in terminal_phases:
-            raise ValueError("Director-led FAILED result requires a terminal phase")
+            raise ValueError(f"Director-led {self.phase} state must have terminal_result FAILED")
 
         if self.phase == "PENDING_BATCH" and not self.pending_assignment_ref:
             raise ValueError("PENDING_BATCH requires a committed batch manifest")
         if self.phase == "PENDING_SPECIALIST":
             if not self.pending_dispatch_ref or not self.pending_assignment_ref:
-                raise ValueError(
-                    "PENDING_SPECIALIST state requires dispatch and assignment refs"
-                )
+                raise ValueError("PENDING_SPECIALIST state requires dispatch and assignment refs")
             if not self.last_directive_ref:
                 raise ValueError("PENDING_SPECIALIST state requires last_directive_ref")
             if bool(self.pending_prompt_ref) != bool(self.last_composer_manifest_ref):
-                raise ValueError(
-                    "PENDING_SPECIALIST Composer refs must be committed together"
-                )
+                raise ValueError("PENDING_SPECIALIST Composer refs must be committed together")
             if self.pending_verifier_request_ref:
-                raise ValueError(
-                    "PENDING_SPECIALIST state cannot carry a verifier request ref"
-                )
-        if self.phase == "DIRECTOR" and any(
-            (
-                self.pending_dispatch_ref,
-                self.pending_prompt_ref,
-                self.pending_assignment_ref,
-            )
+                raise ValueError("PENDING_SPECIALIST state cannot carry a verifier request ref")
+        if self.phase == "DIRECTOR" and (
+            self.pending_dispatch_ref or self.pending_prompt_ref or self.pending_assignment_ref
         ):
             raise ValueError("DIRECTOR state cannot carry pending dispatch references")
         if self.phase == "VERIFY":
-            missing_verify_refs = tuple(
-                field
-                for field, value in (
-                    ("last_directive_ref", self.last_directive_ref),
-                    ("last_assignment_ref", self.last_assignment_ref),
-                    ("last_specialist_result_ref", self.last_specialist_result_ref),
-                    ("candidate_ref", self.candidate_ref),
-                )
-                if not value
-            )
+            required = ("last_directive_ref", "last_assignment_ref", "last_specialist_result_ref", "candidate_ref")
+            missing_verify_refs = [name for name in required if not getattr(self, name)]
             if missing_verify_refs:
-                raise ValueError(
-                    "VERIFY state requires committed refs: "
-                    + ", ".join(missing_verify_refs)
-                )
+                raise ValueError("VERIFY state requires committed refs: " + ", ".join(missing_verify_refs))
         if self.pending_verifier_request_ref and self.phase not in {"VERIFY", "FAILED"}:
-            raise ValueError(
-                "pending verifier request ref is only valid in VERIFY or FAILED phase"
-            )
+            raise ValueError("pending verifier request ref is only valid in VERIFY or FAILED phase")
         if self.pending_verifier_request_ref and self.last_verification_ref:
             raise ValueError(
                 "Director-led state cannot retain a pending verifier request "
                 "after verification is committed"
             )
         if self.last_verification_ref and not self.last_specialist_result_ref:
-            raise ValueError(
-                "last verification ref requires a committed specialist result"
-            )
+            raise ValueError("last verification ref requires a committed specialist result")
 
     def end_search(self, reason: str, **changes: Any) -> DirectorLedState:
         """Close scheduling while retaining the latest independently accepted candidate."""
         passed = bool(self.accepted_candidate_refs)
         return replace(
-            self, phase="STOPPED" if reason == "DIRECTOR_STOP" and not passed else "FINALIZE",
-            terminal_result="PASS" if passed else "FAILED", stop_reason=reason, **changes,
+            self,
+            phase="STOPPED" if reason == "DIRECTOR_STOP" and not passed else "FINALIZE",
+            terminal_result="PASS" if passed else "FAILED",
+            stop_reason=reason,
+            **changes,
         )
 
     def to_json(self) -> dict[str, Any]:
-        return {
-            "schema_version": DIRECTOR_LED_STATE_SCHEMA_VERSION,
-            "target_contract_id": self.target_contract_id,
-            "round_index": self.round_index,
-            "max_proof_states": self.max_proof_states,
-            "proof_states_used": self.proof_states_used,
-            "phase": self.phase,
-            "pending_dispatch_ref": self.pending_dispatch_ref,
-            "pending_prompt_ref": self.pending_prompt_ref,
-            "pending_assignment_ref": self.pending_assignment_ref,
-            "pending_verifier_request_ref": self.pending_verifier_request_ref,
-            "last_assignment_ref": self.last_assignment_ref,
-            "completed_result_refs": list(self.completed_result_refs),
-            **({"accepted_candidate_refs": list(self.accepted_candidate_refs)}
-               if self.accepted_candidate_refs else {}),
-            "last_directive_ref": self.last_directive_ref,
-            "last_composer_manifest_ref": self.last_composer_manifest_ref,
-            "last_specialist_result_ref": self.last_specialist_result_ref,
-            "last_verification_ref": self.last_verification_ref,
-            "diagnostics_ref": self.diagnostics_ref,
-            "stop_reason": self.stop_reason,
-            "terminal_result": self.terminal_result,
-            "candidate_ref": self.candidate_ref,
-            **(
-                {
-                    "last_batch_result_ref": self.last_batch_result_ref,
-                    "last_batch_result_sha256": self.last_batch_result_sha256,
-                }
-                if self.last_batch_result_ref
-                else {}
-            ),
-        }
+        data = {"schema_version": DIRECTOR_LED_STATE_SCHEMA_VERSION}
+        for field in fields(self):
+            name = field.name
+            value = getattr(self, name)
+            if value or name not in _OPTIONAL_FIELDS:
+                data[name] = list(value) if name in _REFERENCE_LISTS else value
+        return data
 
     @classmethod
     def from_json(cls, value: Mapping[str, Any]) -> "DirectorLedState":
         if not isinstance(value, Mapping):
             raise DirectorLedEngineError("Director-led state must be a JSON object")
-        if (
-            set(value).difference({"last_batch_result_ref", "last_batch_result_sha256", "accepted_candidate_refs"})
-            != DIRECTOR_LED_STATE_FIELDS
-        ):
-            missing = sorted(DIRECTOR_LED_STATE_FIELDS.difference(value))
-            extra = sorted(set(value).difference(DIRECTOR_LED_STATE_FIELDS))
-            details: list[str] = []
-            if missing:
-                details.append(f"missing fields: {missing}")
-            if extra:
-                details.append(f"unexpected fields: {extra}")
-            raise DirectorLedEngineError(
-                "Director-led state fields are closed"
-                + (" (" + "; ".join(details) + ")" if details else "")
-            )
-        if value.get("schema_version") != DIRECTOR_LED_STATE_SCHEMA_VERSION:
+        required = {"schema_version", *(field.name for field in fields(cls))} - _OPTIONAL_FIELDS
+        if errors := field_errors(value, required, _OPTIONAL_FIELDS):
+            raise DirectorLedEngineError(f"Director-led state fields are closed ({errors})")
+        data = dict(value)
+        if data.pop("schema_version") != DIRECTOR_LED_STATE_SCHEMA_VERSION:
             raise DirectorLedEngineError("unsupported Director-led state schema")
-        refs = _string_tuple(
-            value.get("completed_result_refs"), "completed_result_refs", json_list=True
-        )
+        for name in _REFERENCE_LISTS:
+            refs = data.get(name, [])
+            if not isinstance(refs, list):
+                raise DirectorLedEngineError(f"state field {name} must be a list")
+            data[name] = tuple(refs)
         try:
-            return cls(
-                target_contract_id=_string_value(
-                    value.get("target_contract_id", ""), "target_contract_id"
-                ),
-                round_index=_strict_int(value.get("round_index"), "round_index"),
-                max_proof_states=_strict_int(
-                    value.get("max_proof_states"), "max_proof_states"
-                ),
-                proof_states_used=_strict_int(
-                    value.get("proof_states_used"), "proof_states_used"
-                ),
-                phase=_string_value(value.get("phase", "DIRECTOR"), "phase"),
-                pending_dispatch_ref=_string_value(
-                    value.get("pending_dispatch_ref", ""), "pending_dispatch_ref"
-                ),
-                pending_prompt_ref=_string_value(
-                    value.get("pending_prompt_ref", ""), "pending_prompt_ref"
-                ),
-                pending_assignment_ref=_string_value(
-                    value.get("pending_assignment_ref", ""), "pending_assignment_ref"
-                ),
-                pending_verifier_request_ref=_string_value(
-                    value.get("pending_verifier_request_ref", ""),
-                    "pending_verifier_request_ref",
-                ),
-                last_assignment_ref=_string_value(
-                    value.get("last_assignment_ref", ""), "last_assignment_ref"
-                ),
-                completed_result_refs=refs,
-                accepted_candidate_refs=_string_tuple(
-                    value.get("accepted_candidate_refs", []), "accepted_candidate_refs", json_list=True
-                ),
-                last_directive_ref=_string_value(
-                    value.get("last_directive_ref", ""), "last_directive_ref"
-                ),
-                last_composer_manifest_ref=_string_value(
-                    value.get("last_composer_manifest_ref", ""),
-                    "last_composer_manifest_ref",
-                ),
-                last_specialist_result_ref=_string_value(
-                    value.get("last_specialist_result_ref", ""),
-                    "last_specialist_result_ref",
-                ),
-                last_verification_ref=_string_value(
-                    value.get("last_verification_ref", ""), "last_verification_ref"
-                ),
-                diagnostics_ref=_string_value(
-                    value.get("diagnostics_ref", ""), "diagnostics_ref"
-                ),
-                stop_reason=_string_value(value.get("stop_reason", ""), "stop_reason"),
-                terminal_result=_string_value(
-                    value.get("terminal_result", ""), "terminal_result"
-                ),
-                candidate_ref=_string_value(
-                    value.get("candidate_ref", ""), "candidate_ref"
-                ),
-                last_batch_result_sha256=_string_value(
-                    value.get("last_batch_result_sha256", ""),
-                    "last_batch_result_sha256",
-                ),
-                last_batch_result_ref=_string_value(
-                    value.get("last_batch_result_ref", ""), "last_batch_result_ref"
-                ),
-            )
+            return cls(**data)
         except (TypeError, ValueError) as exc:
-            if isinstance(exc, DirectorLedEngineError):
-                raise
-            message = str(exc).strip() or "invalid Director-led state values"
-            raise DirectorLedEngineError(message) from exc
+            raise DirectorLedEngineError(str(exc)) from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -446,57 +232,3 @@ class DirectorLedRunResult:
 
     state: DirectorLedState
     state_ref: str
-    completed_result_refs: tuple[str, ...] = dataclass_field(default_factory=tuple)
-
-    @property
-    def phase(self) -> str:
-        return self.state.phase
-
-    @property
-    def result(self) -> str:
-        return str(self.state.terminal_result or "")
-
-
-def _string_value(value: Any, field: str) -> str:
-    if not isinstance(value, str):
-        raise DirectorLedEngineError(f"state field {field} must be a string")
-    if value and not value.strip():
-        raise DirectorLedEngineError(f"state field {field} must not be whitespace-only")
-    return value
-
-
-def _string_tuple(
-    value: Any,
-    field: str,
-    *,
-    json_list: bool = False,
-) -> tuple[str, ...]:
-    allowed_types = (list,) if json_list else (list, tuple)
-    if not isinstance(value, allowed_types) or any(
-        not isinstance(item, str) or not item.strip() for item in value
-    ):
-        raise DirectorLedEngineError(
-            f"state field {field} must be a list of non-empty strings"
-        )
-    if len(set(value)) != len(value):
-        raise DirectorLedEngineError(f"state field {field} must be unique")
-    return tuple(value)
-
-
-def _strict_int(value: Any, field: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise DirectorLedEngineError(f"state field {field} must be an integer")
-    return value
-
-
-def _unsafe_ref_syntax(value: str) -> bool:
-    """Return whether a reference is non-canonical or not relative."""
-
-    raw = str(value or "").strip().replace("\\", "/")
-    if not raw:
-        return True
-    return bool(
-        Path(raw).is_absolute()
-        or PureWindowsPath(raw).is_absolute()
-        or any(part in {".", ".."} for part in raw.split("/"))
-    )

@@ -8,25 +8,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Union
 
-from pace.artifacts.calls import begin_call, call_directory, finish_call
-from pace.artifacts.events import (
-    append_event,
-    initialize_events,
-    read_events,
-    write_call_summary,
-)
+from pace.artifacts.calls import begin_call, finish_call
+from pace.artifacts.events import append_event, recent_calls, write_call_summary
 from pace.artifacts.workspace import (
+    INDEPENDENT_REVIEW_ROLES,
+    is_rci_critic_material,
     _write_json_atomic,
     path_has_symlink_component,
     stage_ref,
 )
 from pace.runtime.agent_environment import call_environment
 from pace.runtime.json_values import as_dict as _as_dict
-from pace.runtime.json_values import (
-    decode_structured_fields,
-    load_model_json,
-    unwrap_json_response,
-)
+from pace.runtime.json_values import decode_structured_fields, load_model_json, unwrap_json_response
 from pace.runtime.prompts import render_prompt_template
 from pace.runtime.schema import validate_json_instance as validate_semantic_payload
 
@@ -86,6 +79,33 @@ class ArtifactCallHandle:
     suppressed: bool = False
 
 
+def _start_call(
+    root: Path, prompt: str, inputs: tuple[str, ...], metadata: dict[str, Any],
+    *, call_id: str, call_name: str, role: str, stage: str,
+) -> dict[str, Any]:
+    """Bind both file and structured calls to the same record and input set."""
+    call_ref = begin_call(
+        root, call_id=call_id, role=role, stage=stage, prompt=prompt, input_refs=inputs,
+        metadata=call_environment(root, role, metadata),
+    )
+    identity = dict(call_id=call_id, role=role, stage=stage, call_ref=call_ref)
+    append_event(
+        root, "SEMANTIC_CALL_STARTED", **identity, call_name=call_name,
+        prompt_bytes=len(prompt.encode("utf-8")),
+        suggested_input_bytes=sum((root / ref).stat().st_size for ref in inputs if (root / ref).is_file()),
+        task_id=str(metadata.get("task_id") or ""),
+        parent_task_id=str(metadata.get("parent_task_id") or ""),
+    )
+    return {
+        **identity, "input_refs": inputs,
+        "archive_refs": metadata.get("archive_refs", ()),
+        "read_scope": metadata.get("read_scope", ""),
+        "protected_input_refs": metadata.get("protected_input_refs", ()),
+        "output_refs": metadata.get("output_refs", [metadata.get("output_ref", "")]),
+        "output_dirs": metadata.get("output_dirs", ()),
+    }
+
+
 def begin_artifact_call(
     llm: Any,
     prompt: str,
@@ -96,7 +116,6 @@ def begin_artifact_call(
     stage: str,
     input_refs: Iterable[str | Path],
     metadata: dict[str, Any] | None = None,
-    on_started: Callable[[str], None] | None = None,
     on_transport_success: Callable[[ArtifactCallHandle], None] | None = None,
 ) -> ArtifactCallHandle:
     """Run transport only; the artifact owner must commit one terminal outcome."""
@@ -104,65 +123,20 @@ def begin_artifact_call(
     from pace.runtime.llm import TransportFailure
 
     root = Path(workdir)
-    input_refs = tuple(str(item) for item in input_refs)
-    initialize_events(root)
-    call_id = "SC-ARTIFACT-" + uuid.uuid4().hex
-    call_ref = begin_call(
-        root,
-        call_id=call_id,
-        role=role,
-        stage=stage,
-        prompt=prompt,
-        input_refs=input_refs,
-        metadata=call_environment(root, role, metadata),
+    metadata = metadata or {}
+    context = _start_call(
+        root, prompt, tuple(map(str, input_refs)), metadata,
+        call_id="SC-ARTIFACT-" + uuid.uuid4().hex, call_name=call_name, role=role, stage=stage,
     )
-    if on_started is not None:
-        on_started(call_ref)
-    append_event(
-        root,
-        "SEMANTIC_CALL_STARTED",
-        call_id=call_id,
-        call_name=call_name,
-        role=role,
-        stage=stage,
-        call_ref=call_ref,
-        prompt_bytes=len(prompt.encode("utf-8")),
-        suggested_input_bytes=sum(
-            (root / ref).stat().st_size for ref in input_refs if (root / ref).is_file()
-        ),
-        task_id=str((metadata or {}).get("task_id") or ""),
-        parent_task_id=str((metadata or {}).get("parent_task_id") or ""),
-    )
+    context["inline_task"] = metadata.get("inline_task") is True
     result = llm.complete_unstructured_result(
-        prompt,
-        workdir=root,
-        call_name=call_name,
-        ledger_context={
-            "call_id": call_id,
-            "call_ref": call_ref,
-            "role": role,
-            "stage": stage,
-            "input_refs": input_refs,
-            "archive_refs": (metadata or {}).get("archive_refs", ()),
-            "read_scope": (metadata or {}).get("read_scope", ""),
-            "protected_input_refs": (metadata or {}).get("protected_input_refs", ()),
-            "inline_task": (metadata or {}).get("inline_task") is True,
-            "output_refs": (metadata or {}).get(
-                "output_refs", [(metadata or {}).get("output_ref", "")]
-            ),
-            "output_dirs": (metadata or {}).get("output_dirs", ()),
-        },
+        prompt, workdir=root, call_name=call_name, ledger_context=context,
     )
     failed = isinstance(result, TransportFailure)
     handle = ArtifactCallHandle(
-        call_id=call_id,
-        call_name=call_name,
-        role=role,
-        stage=stage,
-        call_ref=call_ref,
-        response_ref=(Path(result.artifact_dir) / "response.txt")
-        .relative_to(root)
-        .as_posix(),
+        call_id=context["call_id"], call_name=call_name, role=role, stage=stage,
+        call_ref=context["call_ref"],
+        response_ref=(Path(result.artifact_dir) / "response.txt").relative_to(root).as_posix(),
         invocation_id=str(getattr(result, "invocation_id", "") or ""),
         transport_status="FAILED" if failed else "SUCCESS",
         error_code=str(getattr(result, "error_code", "") or ""),
@@ -183,9 +157,7 @@ def commit_artifact_call_success(
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if handle.transport_status != "SUCCESS":
-        raise ValueError(
-            "transport-failed artifact call cannot be committed as success"
-        )
+        raise ValueError("transport-failed artifact call cannot be committed as success")
     return _commit_artifact_terminal(
         workdir,
         handle,
@@ -277,16 +249,21 @@ def _commit_artifact_terminal(
             metadata=dict(metadata or {}),
         )
     except Exception:
-        logging.getLogger(__name__).warning(
-            "Committed call event projection failed", exc_info=True
-        )
+        logging.getLogger(__name__).warning("Committed call event projection failed", exc_info=True)
     try:
         write_call_summary(root)
     except Exception:
-        logging.getLogger(__name__).warning(
-            "Committed call summary projection failed", exc_info=True
-        )
+        logging.getLogger(__name__).warning("Committed call summary projection failed", exc_info=True)
     return event
+
+
+def correction_metadata(result: SemanticRepresentationFailure, metadata: dict | None = None) -> dict:
+    """Link a receipt correction to its author and disable manuscript writes."""
+    parent = result.host["call_id"]
+    return {
+        **(metadata or {}), "parent_call_id": parent, "representation_correction_of": parent,
+        "receipt_corrections": 1, "output_refs": [], "output_dirs": [],
+    }
 
 
 def semantic_call(
@@ -301,15 +278,12 @@ def semantic_call(
 ) -> SemanticCallResult:
     """Correct one incomplete control response without restarting its task."""
     inputs = tuple(input_refs)
-    result = _semantic_call_once(
-        llm,
-        prompt,
-        workdir=workdir,
-        call_name=call_name,
-        spec=spec,
-        input_refs=inputs,
-        host_metadata=host_metadata,
-    )
+    if spec.role.upper() in INDEPENDENT_REVIEW_ROLES and any(
+        is_rci_critic_material(ref) for ref in inputs
+    ):
+        raise ValueError("independent review cannot use RCI Critic material")
+    result = _semantic_call_once(llm, prompt, workdir=workdir, call_name=call_name, spec=spec,
+                                 input_refs=inputs, host_metadata=host_metadata)
     if (host_metadata or {}).get("receipt_correction_owner"):
         return result
     if not isinstance(result, SemanticRepresentationFailure) or any(
@@ -328,43 +302,21 @@ def semantic_call(
         diagnostics=json.dumps(list(result.diagnostics), ensure_ascii=False),
     )
     return _semantic_call_once(
-        llm,
-        correction,
-        workdir=workdir,
-        call_name=call_name + "_receipt_correction",
-        spec=spec,
-        input_refs=(*inputs, raw_ref),
-        host_metadata={
-            **dict(host_metadata or {}),
-            "parent_call_id": result.host["call_id"],
-            "representation_correction_of": result.host["call_id"],
-            "receipt_corrections": 1,
-            "output_refs": [],
-            "output_dirs": [],
-        },
+        llm, correction, workdir=workdir, call_name=call_name + "_receipt_correction",
+        spec=spec, input_refs=(*inputs, raw_ref), host_metadata=correction_metadata(result, host_metadata),
     )
 
 
-def _semantic_call_once(
-    llm: Any,
-    prompt: str,
-    *,
-    workdir: Path,
-    call_name: str,
-    spec: SemanticCallSpec,
-    input_refs: Iterable[str | Path],
-    host_metadata: dict[str, Any] | None = None,
-) -> SemanticCallResult:
+def _semantic_call_once(llm, prompt, *, workdir, call_name, spec, input_refs, host_metadata):
     """Execute exactly one model call for one semantic task."""
 
     from pace.runtime.llm import (
         RETRY_DETERMINISTIC_HOST,
         RETRY_MODEL_REPRESENTATION,
         TransportFailure,
+        recover_pending_completion,
     )
     from pace.runtime.structured_output import complete_structured_result
-    from pace.runtime.llm import recover_pending_completion
-
     from pace.runtime.prompts import standard_research
 
     root = Path(workdir)
@@ -379,81 +331,32 @@ def _semantic_call_once(
         metadata=host_metadata,
         output_schema=spec.semantic_schema,
     )
-    call_id = recovered[0] if recovered else uuid.uuid4().hex
-    call_ref = (
-        recovered[1]
-        if recovered
-        else begin_call(
-            root,
-            call_id=call_id,
-            role=spec.role,
-            stage=call_name,
-            prompt=prompt,
-            input_refs=allowed_inputs,
-            metadata=call_environment(root, spec.role, host_metadata),
+    if recovered:
+        call_id, call_ref, transport = recovered
+    else:
+        call_id = uuid.uuid4().hex
+        context = _start_call(
+            root, prompt, allowed_inputs, host_metadata,
+            call_id=call_id, call_name=call_name, role=spec.role, stage=call_name,
         )
-    )
-    initialize_events(root)
-    if not recovered:
-        append_event(
-            root,
-            "SEMANTIC_CALL_STARTED",
-            call_id=call_id,
-            call_name=call_name,
-            role=spec.role,
-            stage=call_name,
-            call_ref=call_ref,
-            prompt_bytes=len(prompt.encode("utf-8")),
-            suggested_input_bytes=sum(
-                (root / ref).stat().st_size
-                for ref in allowed_inputs
-                if (root / ref).is_file()
-            ),
-            task_id=str((host_metadata or {}).get("task_id") or ""),
-            parent_task_id=str((host_metadata or {}).get("parent_task_id") or ""),
+        call_ref = context["call_ref"]
+        context.update(
+            normalize_fields=host_metadata["normalize_fields"],
+            resume_from_call_ref=host_metadata.get("resume_from_call_ref"),
+            graph_phase=host_metadata.get("graph_phase", False),
         )
-    trace_dir = call_directory(root, call_ref)
+        if "call_budget_seconds" in host_metadata:
+            context["call_budget_seconds"] = host_metadata["call_budget_seconds"]
+        transport = complete_structured_result(
+            llm, str(prompt or ""), workdir=root, call_name=call_name,
+            output_schema=spec.semantic_schema, ledger_context=context, fatal_scope=spec.fatal_scope,
+        )
+    trace_dir = (root / call_ref).parent
+    response_ref = (Path(transport.artifact_dir) / "response.txt").relative_to(root).as_posix()
     diagnostics: list[dict[str, Any]] = []
-    invocation_ids: list[str] = []
     payload: dict[str, Any] = {}
     host_error = ""
-    transport = (
-        recovered[2]
-        if recovered
-        else complete_structured_result(
-            llm,
-            str(prompt or ""),
-            workdir=root,
-            call_name=call_name,
-            output_schema=spec.semantic_schema,
-            ledger_context={
-                "input_refs": allowed_inputs,
-                **({"call_budget_seconds": host_metadata["call_budget_seconds"]}
-                   if "call_budget_seconds" in host_metadata else {}),
-                "normalize_fields": host_metadata["normalize_fields"],
-                "call_id": call_id,
-                "call_ref": call_ref,
-                "resume_from_call_ref": (host_metadata or {}).get(
-                    "resume_from_call_ref"
-                ),
-                "role": spec.role,
-                "stage": call_name,
-                "archive_refs": (host_metadata or {}).get("archive_refs", ()),
-                "read_scope": (host_metadata or {}).get("read_scope", ""),
-                "graph_phase": host_metadata.get("graph_phase", False),
-                "protected_input_refs": (host_metadata or {}).get(
-                    "protected_input_refs", ()
-                ),
-                "output_refs": (host_metadata or {}).get(
-                    "output_refs", [(host_metadata or {}).get("output_ref", "")]
-                ),
-                "output_dirs": (host_metadata or {}).get("output_dirs", ()),
-            },
-            fatal_scope=spec.fatal_scope,
-        )
-    )
-    if transport.invocation_id:
-        invocation_ids.append(transport.invocation_id)
+    invocation_ids = [transport.invocation_id] if transport.invocation_id else []
     transport_metadata = {
         "invocation_id": transport.invocation_id,
         "status": "FAILED" if isinstance(transport, TransportFailure) else "SUCCESS",
@@ -495,30 +398,34 @@ def _semantic_call_once(
             except ValueError:
                 pass
     else:
+        # Only the CLI path may already have checked this exact normalized reply.
+        # Responses, old receipts and custom providers still pass the full schema.
+        checked = getattr(transport, "validated_json", None)
+        stage = "parse"
         try:
-            decoded, escapes = load_model_json(unwrap_json_response(raw))
-        except ValueError as exc:
-            diagnostics.append({"stage": "parse", "error_type": type(exc).__name__, "message": str(exc)})
-        else:
-            payload = decoded
-            stage = "normalization"
-            try:
-                payload, repairs = decode_structured_fields(payload, spec.semantic_schema)
+            if checked and checked[0] == raw and checked[1] is spec.semantic_schema:
+                payload = checked[2]
+            else:
+                decoded, escapes = load_model_json(unwrap_json_response(raw))
+                stage = "normalization"
+                payload, repairs = decode_structured_fields(decoded, spec.semantic_schema)
                 if repairs or escapes:
                     _write_json_atomic(trace_dir / "receipt_normalization.json", {
-                        "json_pointers": repairs, "escaped_positions": list(escapes),
-                        "response_ref": (Path(transport.artifact_dir) / "response.txt").relative_to(root).as_posix(),
+                        "json_pointers": repairs, "escaped_positions": list(escapes), "response_ref": response_ref,
                     })
                 stage = "schema"
                 diagnostics.extend(validate_semantic_payload(payload, spec.semantic_schema))
-                if not diagnostics and spec.normalizer is not None:
-                    stage = "normalization"
-                    payload = spec.normalizer(payload)
-                    diagnostics.extend(validate_semantic_payload(payload, spec.semantic_schema))
-                if not diagnostics and spec.validator is not None:
-                    stage = "validation"
-                    diagnostics.extend(spec.validator(payload))
-            except Exception as exc:
+            if not diagnostics and spec.normalizer is not None:
+                stage = "normalization"
+                payload = spec.normalizer(payload)
+                diagnostics.extend(validate_semantic_payload(payload, spec.semantic_schema))
+            if not diagnostics and spec.validator is not None:
+                stage = "validation"
+                diagnostics.extend(spec.validator(payload))
+        except Exception as exc:
+            if stage == "parse" and isinstance(exc, ValueError):
+                diagnostics.append({"stage": stage, "error_type": type(exc).__name__, "message": str(exc)})
+            else:
                 host_error = "HOST_VALIDATION_FAILED"
                 diagnostics.append({"stage": stage, "reason_code": host_error,
                                     "error_type": type(exc).__name__, "message": str(exc)})
@@ -538,48 +445,10 @@ def _semantic_call_once(
                     }
                 )
 
-    response_ref = (
-        (Path(transport.artifact_dir) / "response.txt").relative_to(root).as_posix()
+    event_fields = dict(
+        call_id=call_id, call_name=call_name, role=spec.role, stage=call_name,
+        invocation_id=transport.invocation_id,
     )
-    if not isinstance(transport, TransportFailure) and not diagnostics:
-        host = {
-            "schema_version": spec.host_schema_version,
-            "authority": spec.authority,
-            "call_id": call_id,
-            "call_ref": call_ref,
-            "response_ref": response_ref,
-            "invocation_ids": invocation_ids,
-            "interface_status": "OK",
-            "semantic_status": "PASS",
-            "retry_owner": "NONE",
-            "stage": call_name,
-            "host_metadata": {
-                "transport": transport_metadata,
-                **dict(host_metadata or {}),
-            },
-        }
-        _write_json_atomic(trace_dir / "interface_result.json", {"host": host, "diagnostics": []})
-        finish_call(
-            root,
-            call_ref,
-            status="SUCCEEDED",
-            response_ref=response_ref,
-            deliverable_ref=str((host_metadata or {}).get("output_ref") or ""),
-            invocation_ids=invocation_ids,
-        )
-        append_event(
-            root,
-            "SEMANTIC_CALL_SUCCEEDED",
-            call_id=call_id,
-            call_name=call_name,
-            role=spec.role,
-            stage=call_name,
-            invocation_id=transport.invocation_id,
-            suppressed=False,
-        )
-        write_call_summary(root)
-        return StructuredSemanticResult(payload=payload, host=host)
-
     host = {
         "schema_version": spec.host_schema_version,
         "authority": spec.authority,
@@ -587,33 +456,50 @@ def _semantic_call_once(
         "call_ref": call_ref,
         "response_ref": response_ref,
         "invocation_ids": invocation_ids,
+        "stage": call_name,
+    }
+    if not diagnostics:
+        host.update(
+            interface_status="OK",
+            semantic_status="PASS",
+            retry_owner="NONE",
+            host_metadata={"transport": transport_metadata, **host_metadata},
+        )
+        _write_json_atomic(trace_dir / "interface_result.json", {"host": host, "diagnostics": []})
+        finish_call(
+            root,
+            call_ref,
+            status="SUCCEEDED",
+            response_ref=response_ref,
+            deliverable_ref=str(host_metadata.get("output_ref") or ""),
+            invocation_ids=invocation_ids,
+        )
+        append_event(root, "SEMANTIC_CALL_SUCCEEDED", **event_fields, suppressed=False)
+        write_call_summary(root)
+        return StructuredSemanticResult(payload=payload, host=host)
+
+    details = {
+        "attempt_count": 1,
+        "transport": transport_metadata,
+        "failure_id": str(getattr(transport, "failure_id", "") or ""),
+        "root_failure_id": str(getattr(transport, "root_failure_id", "") or ""),
+        "fatal_scope": transport_metadata["fatal_scope"],
+        "suppressed": bool(getattr(transport, "suppressed", False)),
+        "transport_attempt_count": int(transport.attempt_count or 0),
+        **host_metadata,
+    }
+    if host_error:
+        retry_owner = "HOST"
+    elif isinstance(transport, TransportFailure) and transport.retry_class == RETRY_DETERMINISTIC_HOST:
+        retry_owner = "HOST_SCHEMA"
+    else:
+        retry_owner = "NONE" if representation_failed else "TRANSPORT"
+    host.update({
         "interface_status": "OK" if representation_failed else "FAILED",
         "semantic_status": "FAILED" if representation_failed else "NOT_EVALUATED",
-        "retry_owner": (
-            "HOST"
-            if host_error
-            else "HOST_SCHEMA"
-            if transport_metadata.get("status") == "FAILED"
-            and any(
-                row.get("retry_class") == RETRY_DETERMINISTIC_HOST
-                for row in diagnostics
-            )
-            else "TRANSPORT"
-            if not representation_failed
-            else "NONE"
-        ),
-        "stage": call_name,
-        "host_metadata": {
-            "attempt_count": 1,
-            "transport": transport_metadata,
-            "failure_id": str(getattr(transport, "failure_id", "") or ""),
-            "root_failure_id": str(getattr(transport, "root_failure_id", "") or ""),
-            "fatal_scope": str(getattr(transport, "fatal_scope", "") or ""),
-            "suppressed": bool(getattr(transport, "suppressed", False)),
-            "transport_attempt_count": int(getattr(transport, "attempt_count", 0) or 0),
-            **dict(host_metadata or {}),
-        },
-    }
+        "retry_owner": retry_owner,
+        "host_metadata": details,
+    })
     # A failed handoff may need its decoded fields to resume a local correction.
     # Successful calls already committed the accepted receipt in their owning stage.
     trace = {"host": host, "diagnostics": diagnostics}
@@ -631,24 +517,11 @@ def _semantic_call_once(
     append_event(
         root,
         "SEMANTIC_CALL_FAILED",
-        call_id=call_id,
-        call_name=call_name,
-        role=spec.role,
-        stage=call_name,
-        invocation_id=str(getattr(transport, "invocation_id", "") or ""),
-        failure_id=str(_as_dict(host.get("host_metadata")).get("failure_id") or ""),
-        root_failure_id=str(
-            _as_dict(host.get("host_metadata")).get("root_failure_id") or ""
-        ),
-        error_code=(
-            host_error
-            if host_error
-            else str(
-                getattr(transport, "error_code", "") or "SEMANTIC_VALIDATION_FAILED"
-            )
-            if representation_failed
-            else str(getattr(transport, "error_code", "") or "")
-        ),
+        **event_fields,
+        failure_id=str(details["failure_id"] or ""),
+        root_failure_id=str(details["root_failure_id"] or ""),
+        error_code=host_error or transport_metadata["error_code"]
+        or ("SEMANTIC_VALIDATION_FAILED" if representation_failed else ""),
         retry_class=(
             RETRY_DETERMINISTIC_HOST
             if host_error
@@ -656,7 +529,7 @@ def _semantic_call_once(
             if representation_failed
             else str(getattr(transport, "retry_class", "") or "")
         ),
-        suppressed=bool(_as_dict(host.get("host_metadata")).get("suppressed")),
+        suppressed=bool(details["suppressed"]),
     )
     write_call_summary(root)
     if representation_failed:
@@ -677,19 +550,11 @@ def recover_rejected_receipt(
     binding_fields: tuple[str, ...],
 ) -> SemanticRepresentationFailure | None:
     """Resume correction from the latest rejected receipt bound to this task."""
-    stage = metadata.get("stage_ref") or stage_ref(
-        int(metadata.get("round_index") or 0), workdir=root
-    )
+    stage = metadata.get("stage_ref") or stage_ref(int(metadata.get("round_index") or 0), workdir=root)
     calls = Path(stage) / "calls"
     if not (root / calls).is_dir():
         return None
-    for event in reversed(read_events(root)):
-        if (
-            event.get("event_kind") != "SEMANTIC_CALL_STARTED"
-            or event.get("role") != role
-            or event.get("call_name") != call_name
-        ):
-            continue
+    for event in recent_calls(root, role, call_name):
         record_ref = Path(event.get("call_ref") or "")
         if record_ref.parent.parent != calls:
             continue
@@ -746,45 +611,28 @@ def recover_rejected_receipt(
     return None
 
 
-def interface_failure_payload(
-    result: SemanticInterfaceFailure, *, stage: str
-) -> dict[str, Any]:
-    return {
+def failure_payload(result: SemanticCallFailure, *, stage: str) -> dict[str, Any]:
+    failure = {
         "host": result.host,
         "stage": stage,
         "diagnostics": list(result.diagnostics),
         "schema_valid": False,
-        "interface_status": "FAILED",
     }
-
-
-def representation_failure_payload(
-    result: SemanticRepresentationFailure,
-    *,
-    stage: str,
-) -> dict[str, Any]:
+    if isinstance(result, SemanticInterfaceFailure):
+        return {**failure, "interface_status": "FAILED"}
     return {
-        "host": result.host,
-        "stage": stage,
-        "diagnostics": list(result.diagnostics),
-        "schema_valid": False,
+        **failure,
         "interface_status": "OK",
         "semantic_status": "FAILED",
         "failure_owner": "MODEL_REPRESENTATION",
-        "receipt_corrections": int(
-            result.host.get("host_metadata", {}).get("receipt_corrections", 0)
-        ),
+        "receipt_corrections": int(result.host.get("host_metadata", {}).get("receipt_corrections", 0)),
     }
 
 
 def diagnostic_messages(value: Any) -> list[str]:
     """Render persisted failure fields without exposing prompts or host internals."""
     if isinstance(value, (list, tuple)):
-        return list(
-            dict.fromkeys(
-                message for row in value for message in diagnostic_messages(row)
-            )
-        )
+        return list(dict.fromkeys(message for row in value for message in diagnostic_messages(row)))
     if not isinstance(value, dict):
         return []
     messages = []

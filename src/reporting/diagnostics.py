@@ -17,16 +17,9 @@ from pace.runtime.codex_config import check_codex_isolation
 from pace.runtime.paper import build_paper
 
 
-def _probe(
-    name: str, executable: str, args: list[str], expected: str
-) -> dict[str, Any]:
+def _probe(name: str, executable: str, args: list[str], expected: str) -> dict[str, Any]:
     resolved = shutil.which(executable)
-    row = {
-        "name": name,
-        "ok": False,
-        "path": resolved or "",
-        "detail": "not found on PATH",
-    }
+    row = {"name": name, "ok": False, "path": resolved or "", "detail": "not found on PATH"}
     if resolved is None:
         return row
     try:
@@ -61,12 +54,7 @@ def check_environment(*, pdf: bool = False) -> dict[str, Any]:
             "path": sys.executable,
             "detail": platform.python_version(),
         },
-        {
-            "name": "posix",
-            "ok": os.name == "posix",
-            "path": "",
-            "detail": platform.system(),
-        },
+        {"name": "posix", "ok": os.name == "posix", "path": "", "detail": platform.system()},
         _probe("ps", "ps", ["-p", str(os.getpid()), "-o", "pid="], str(os.getpid())),
         _probe("codex", executable, ["--version"], "codex"),
         check_codex_isolation(executable),
@@ -74,18 +62,11 @@ def check_environment(*, pdf: bool = False) -> dict[str, Any]:
     if pdf:
         compiler = _probe("latexmk", "latexmk", ["-v"], "Latexmk")
         checks.append(compiler)
-        build = {
-            "name": "pdf_compile",
-            "ok": False,
-            "path": "",
-            "detail": "latexmk is unavailable",
-        }
+        build = {"name": "pdf_compile", "ok": False, "path": "", "detail": "latexmk is unavailable"}
         if compiler["ok"]:
             with TemporaryDirectory(prefix="nl-proof-doctor-") as directory:
                 source = Path(directory)
-                style = files("pace.resources").joinpath(
-                    "templates/neurips2026/neurips_2026.sty"
-                )
+                style = files("pace.resources").joinpath("templates/neurips2026/neurips_2026.sty")
                 (source / "neurips_2026.sty").write_bytes(style.read_bytes())
                 (source / "main.tex").write_text(
                     r"\documentclass{article}\usepackage[preprint]{neurips_2026}"

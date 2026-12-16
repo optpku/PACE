@@ -10,11 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-from pace.artifacts.workspace import (
-    _write_json_atomic,
-    _write_text_atomic,
-    current_turn,
-)
+from pace.artifacts.workspace import _write_json_atomic, _write_text_atomic, current_turn
 
 _ROLE_PATHS = {
     "GLOBAL_RESEARCH_DIRECTOR": "director",
@@ -58,9 +54,7 @@ def in_parallel_role_slot() -> bool:
     return _PARALLEL_SLOT.get() is not None
 
 
-def _role_template(
-    workdir: Path, role: str, *, environment_root: Path | None = None
-) -> Path | None:
+def _role_template(workdir: Path, role: str, *, environment_root: Path | None = None) -> Path | None:
     definition = _ROLE_PATHS.get(role.upper())
     if definition is None:
         return None
@@ -71,9 +65,7 @@ def _role_template(
     return environment_root / "runs" / root.name / current_turn(root) / definition
 
 
-def role_home(
-    workdir: Path, role: str, *, environment_root: Path | None = None
-) -> Path | None:
+def role_home(workdir: Path, role: str, *, environment_root: Path | None = None) -> Path | None:
     """Keep each parallel reservation in its own native configuration home."""
     base = _role_template(workdir, role, environment_root=environment_root)
     slot = _PARALLEL_SLOT.get()
@@ -117,11 +109,8 @@ def recover_director_session(workdir: Path, home: Path) -> bool:
     path = home / "session.json"
     if not path.is_file():
         return False
-    for event in reversed(read_events(workdir)):
-        if (
-            event["event_kind"] == "TRANSPORT_ATTEMPT_FINISHED"
-            and str(event.get("role", "")).upper() == DIRECTOR_ROLE
-        ):
+    for event in reversed(read_events(workdir, kind="TRANSPORT_ATTEMPT_FINISHED")):
+        if str(event.get("role", "")).upper() == DIRECTOR_ROLE:
             # A newer thread may have started without a terminal event yet.
             return (
                 event.get("error_code") == "context_overflow"

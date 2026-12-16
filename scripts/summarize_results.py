@@ -66,7 +66,7 @@ def render_markdown(rows: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs-dir", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path, help="new directory for summary.json and README.md")
@@ -83,8 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     (destination / "summary.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (destination / "README.md").write_text(render_markdown(rows), encoding="utf-8")
     print(f"Summarized {len(rows)} problem(s): {destination}")
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

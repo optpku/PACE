@@ -1,12 +1,4 @@
-"""Runtime adapters for one Director-led specialist call.
-
-The Global Research Director decides what to ask, and the Prompt Composer
-assembles the specialist prompt. This module supplies the narrow execution
-boundary used by the Director-led engine: run the selected specialist once,
-require its explicitly requested file, and return a machine-readable handoff.
-A transport response is retained only as private trace data and is never
-promoted to a deliverable.
-"""
+"""Run one assigned specialist and commit its file-backed handoff."""
 
 from __future__ import annotations
 
@@ -14,28 +6,20 @@ import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 from pace.agents.director.rounds import _unique_strings
 from pace.artifacts.workspace import (
     _write_json_atomic,
     _write_text_atomic,
-    is_private_transport_path,
-    path_has_symlink_component,
+    public_artifact_path,
+    write_public_json,
     work_ref,
 )
 from pace.contracts.research.memory import binding as memory_binding
-from pace.contracts.research.memory import (
-    check_binding,
-    read_json,
-    enabled,
-    repair_route_references,
-)
-from pace.contracts.research.director_protocol import (
-    DISPATCHABLE_AGENT_IDS,
-    specialist_spec,
-)
+from pace.contracts.research.memory import check_binding, read_json, enabled, repair_route_references
+from pace.contracts.research.director_protocol import SPECIALIST_ROLES, DirectorDecision
 from pace.contracts.research.progress import author_progress
 from pace.runtime.json_values import load_model_json, unwrap_json_response
 from pace.runtime.prompts import render_prompt_template, research_graph_mode
@@ -62,18 +46,6 @@ class SpecialistAdapterResult:
     diagnostics_ref: str = ""
     response_ref: str = ""
 
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "agent_id": self.agent_id,
-            "status": self.status,
-            "call_id": self.call_id,
-            "deliverable_ref": self.deliverable_ref,
-            "failure_class": self.failure_class,
-            "reason_code": self.reason_code,
-            "diagnostics_ref": self.diagnostics_ref,
-            "response_ref": self.response_ref,
-        }
-
 
 def build_default_specialist_handlers(
     *,
@@ -83,26 +55,14 @@ def build_default_specialist_handlers(
 ) -> dict[str, Callable[..., dict[str, Any]]]:
     from pace.agents.rci.assignment import build_rci_handler
 
-    excluded = {"rci", "planner"} if research_graph_mode(workdir) == "methods" else {"rci"}
+    director_plans = research_graph_mode(workdir) == "methods"
     handlers: dict[str, Callable[..., dict[str, Any]]] = {
         agent: partial(run_specialist, agent_id=agent, workdir=workdir,
                        llm=survey_llm if agent == "survey" else llm)
-        for agent in DISPATCHABLE_AGENT_IDS if agent not in excluded
+        for agent in SPECIALIST_ROLES if agent != "planner" or not director_plans
     }
     handlers["rci"] = build_rci_handler(llm=llm, workdir=workdir)
     return handlers
-
-
-def specialist_module(agent_id: str):
-    from pace.agents import framer, planner, prover, research, survey
-
-    return {
-        "framer": framer,
-        "planner": planner,
-        "survey": survey,
-        "research": research,
-        "prover": prover,
-    }[agent_id]
 
 
 def run_specialist(
@@ -113,91 +73,88 @@ def run_specialist(
     agent_id: str,
     input_refs: Iterable[str] = (),
     round_index: int = 1,
-    decision: Any = None,
+    decision: DirectorDecision | None = None,
     context: Mapping[str, Any] | None = None,
     output_ref: str = "",
     prompt_ref: str = "",
     on_accept: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Execute one default specialist and return a JSON-ready result.
-
-    ``decision`` is recorded as metadata only; dispatch
-    validity is established by the Director protocol before this boundary.
-    ``context['output_ref']`` (or the explicit argument) is the sole authority
-    for the required deliverable path. ``input_refs`` provides suggested reading paths. The specialist may
-    discover additional relevant files in the problem directory.
-    """
-
-    normalized_agent = str(agent_id or "").strip()
+    """Only the explicitly assigned file can fulfill this dispatch."""
+    agent_id = str(agent_id or "").strip()
     try:
-        if normalized_agent == "planner" and research_graph_mode(workdir) == "methods":
+        if agent_id == "planner" and research_graph_mode(workdir) == "methods":
             raise ValueError("The Director plans this turn directly")
-        spec = specialist_spec(normalized_agent)
+        if agent_id not in SPECIALIST_ROLES:
+            raise ValueError(f"Unknown ordinary specialist: {agent_id}")
     except ValueError as exc:
-        return SpecialistAdapterResult(
-            agent_id=normalized_agent,
+        return asdict(SpecialistAdapterResult(
+            agent_id=agent_id,
             status="INTERFACE_FAILED",
             failure_class="HOST_INTERFACE",
             reason_code="specialist_id_invalid",
             diagnostics_ref="",
-        ).to_json() | {"message": str(exc)}
+        )) | {"message": str(exc)}
 
     root = Path(workdir)
+    reading_refs = _unique_strings(input_refs)
+    round_index = int(round_index or 1)
+    context = context or {}
     metadata = {
-        "agent_id": normalized_agent,
-        "round_index": int(round_index or 1),
-        "task_id": str(
-            (context or {}).get("task_id") or f"round-{int(round_index or 1):04d}"
-        ),
+        "agent_id": agent_id,
+        "round_index": round_index,
+        "task_id": str(context.get("task_id") or f"round-{round_index:04d}"),
         "prompt_ref": prompt_ref,
-        "target_contract_id": str((context or {}).get("target_contract_id") or ""),
-        "input_refs": list(_unique_strings(input_refs)),
+        "target_contract_id": str(context.get("target_contract_id") or ""),
+        "input_refs": list(reading_refs),
     }
     if decision is not None:
-        metadata["decision"] = _jsonable(decision)
-    reading_refs = _unique_strings(input_refs)
-    if normalized_agent == "survey":
+        metadata["decision"] = decision.to_json()
+    if agent_id == "survey":
         metadata["external_retrieval_enabled"] = bool(getattr(llm, "web_search", False))
-        from pace.agents.survey import retrieval_instruction
-
-        prompt += retrieval_instruction(
-            root, enabled=metadata["external_retrieval_enabled"]
+        prompt += render_prompt_template(
+            "survey/retrieval.md", workdir=root,
+            status="enabled" if metadata["external_retrieval_enabled"] else "disabled",
         )
 
-    requested_ref = str(output_ref or (context or {}).get("output_ref") or "").strip()
+    def fail(
+        reason: str, message: str, *, call: ArtifactCallHandle | None = None, failure_class: str = "INTERFACE",
+    ) -> dict[str, Any]:
+        ref = f"{work_ref(root)}/round{max(1, round_index)}/specialist_failure.json"
+        host_failure = failure_class == "INTERFACE"
+        result = asdict(SpecialistAdapterResult(
+            agent_id=agent_id, status="INTERFACE_FAILED",
+            call_id=call.call_id if call else "",
+            failure_class="HOST_INTERFACE" if host_failure else failure_class,
+            reason_code=reason, diagnostics_ref=ref,
+        ))
+        write_public_json(root, ref, {
+            "schema_version": "director_led_specialist_failure/v1",
+            "agent_id": agent_id, "status": "INTERFACE_FAILED" if host_failure else "FAILED",
+            "failure_class": result["failure_class"], "reason_code": reason, "message": message,
+            "call_id": result["call_id"], "authority": "SEARCH_CONTEXT_ONLY",
+        }, "specialist failure path")
+        if call:
+            commit_artifact_call_failure(
+                call, workdir=root, failure_class=failure_class, retry_class=call.retry_class or "NONE",
+                diagnostics_ref=ref, metadata=dict(metadata),
+            )
+        return result
+
+    requested_ref = str(output_ref or context.get("output_ref") or "").strip()
     if not requested_ref:
-        return _write_failure(
-            root,
-            agent_id=normalized_agent,
-            round_index=round_index,
-            reason_code="specialist_output_ref_missing",
-            message="Host assignment did not provide an explicit output_ref",
-            failure_class="HOST_INTERFACE",
-            call_id="",
-        )
+        return fail("specialist_output_ref_missing", "Host assignment did not provide an explicit output_ref")
     try:
-        destination = _safe_output_path(root, requested_ref)
+        destination = public_artifact_path(root, requested_ref, "specialist output ref")
     except (OSError, ValueError) as exc:
-        return _write_failure(
-            root,
-            agent_id=normalized_agent,
-            round_index=round_index,
-            reason_code="specialist_output_path_invalid",
-            message=str(exc),
-            failure_class="HOST_INTERFACE",
-            call_id="",
-        )
+        return fail("specialist_output_path_invalid", str(exc))
     metadata["output_ref"] = requested_ref
-    from pace.agents.director.context import (
-        task_context,
-        validate_research_delivery,
-    )
+    from pace.agents.director.context import task_context, validate_research_delivery
 
     frozen = task_context(root, requested_ref)
     metadata["archive_refs"] = frozen.get("archive_refs", [])
     from pace.runtime.prompts import standard_research
 
-    single_candidate = normalized_agent == "prover" and standard_research(root)
+    single_candidate = agent_id == "prover" and standard_research(root)
     sidecars = {
         "planner": ("route_relations.json", "revision.json", "memory_note.md"),
         "survey": ("source_manifest.json", "memory_note.md"),
@@ -205,37 +162,25 @@ def run_specialist(
     }
     metadata["output_refs"] = [
         requested_ref,
-        *(str(Path(requested_ref).with_name(name)) for name in sidecars.get(normalized_agent, ())),
+        *(str(Path(requested_ref).with_name(name)) for name in sidecars.get(agent_id, ())),
     ]
     metadata["output_dirs"] = [] if single_candidate else [str((destination.parent / "findings").relative_to(root))]
-    if normalized_agent == "survey":
-        metadata["output_dirs"].append(
-            str((destination.parent / "sources").relative_to(root))
-        )
+    if agent_id == "survey":
+        metadata["output_dirs"].append(str((destination.parent / "sources").relative_to(root)))
     author_delivery = destination.with_name("author_delivery.json")
     if destination.exists() and not author_delivery.is_file():
-        return _write_failure(
-            root,
-            agent_id=normalized_agent,
-            round_index=round_index,
-            reason_code="specialist_output_already_exists",
-            message=f"required output path already exists: {requested_ref}",
-            failure_class="HOST_INTERFACE",
-            call_id="",
-        )
+        return fail("specialist_output_already_exists", f"required output path already exists: {requested_ref}")
 
-    call_name = f"director_led_{normalized_agent}_{max(1, int(round_index or 1)):02d}"
+    call_name = f"director_led_{agent_id}_{max(1, round_index):02d}"
     memory_enabled = enabled(root)
-    base_ref = read_json(root, frozen["route_context"]["ref"])["route"].get("ref", "") if frozen and normalized_agent == "planner" else ""
+    base_ref = read_json(root, frozen["route_context"]["ref"])["route"].get("ref", "") if frozen and agent_id == "planner" else ""
     patch = destination.with_name("revision.json")
     saved_revision = None
     rendered_revision = None
 
     def checkpoint_author(handle: ArtifactCallHandle) -> None:
         nonlocal saved_revision, rendered_revision
-        if not validate_specialist_output(
-            destination, allow_json=normalized_agent == "framer"
-        ):
+        if not validate_specialist_output(destination, allow_json=agent_id == "framer"):
             delivered = {"manuscript": memory_binding(root, requested_ref)}
         elif base_ref and patch.is_file() and not destination.exists():
             from pace.runtime.text_revisions import render_revision
@@ -257,9 +202,7 @@ def run_specialist(
             saved = json.loads(author_delivery.read_text())
             saved_revision = saved.get("revision")
             delivery = saved_revision or saved["manuscript"]
-            expected = (
-                patch.relative_to(root).as_posix() if saved_revision else requested_ref
-            )
+            expected = patch.relative_to(root).as_posix() if saved_revision else requested_ref
             if delivery["ref"] != expected:
                 raise ValueError("saved author delivery belongs to another task")
             check_binding(root, delivery)
@@ -270,85 +213,42 @@ def run_specialist(
                 str(prompt or ""),
                 workdir=root,
                 call_name=call_name,
-                role=spec.role,
+                role=SPECIALIST_ROLES[agent_id],
                 stage=SPECIALIST_STAGE,
                 input_refs=reading_refs,
                 metadata=metadata,
                 on_transport_success=checkpoint_author if memory_enabled else None,
             )
-    except (
-        Exception
-    ) as exc:  # transport boundary: turn provider exceptions into a result
-        return _write_failure(
-            root,
-            agent_id=normalized_agent,
-            round_index=round_index,
-            reason_code="specialist_transport_exception",
-            message=f"{type(exc).__name__}: {exc}",
-            failure_class="HOST_INTERFACE",
-            call_id="",
-        )
+    except Exception as exc:  # transport boundary: turn provider exceptions into a result
+        return fail("specialist_transport_exception", f"{type(exc).__name__}: {exc}")
 
     if handle.transport_status != "SUCCESS":
-        return _commit_failure_result(
-            root,
-            handle,
-            agent_id=normalized_agent,
-            round_index=round_index,
-            reason_code="specialist_transport_failed",
-            message=(handle.error_code or "specialist transport failed"),
-            failure_class="INTERFACE",
-            metadata=metadata,
-        )
+        return fail("specialist_transport_failed", handle.error_code or "specialist transport failed", call=handle)
 
-    if normalized_agent == "planner":
-        if saved_revision or (
-            patch.is_file() and base_ref and not destination.is_file()
-        ):
-            from pace.runtime.text_revisions import render_revision
+    if agent_id == "planner" and (
+        saved_revision or (patch.is_file() and base_ref and not destination.is_file())
+    ):
+        from pace.runtime.text_revisions import render_revision
 
-            try:
-                patch_ref = patch.relative_to(root).as_posix()
-                if not base_ref or (root / base_ref).resolve() == destination.resolve():
-                    raise ValueError("revision requires a separate frozen base")
-                rendered = (
-                    rendered_revision
-                    if rendered_revision is not None
-                    else render_revision(root, patch_ref, base_ref=base_ref)
-                )
-                if not destination.exists():
-                    _write_text_atomic(destination, rendered)
-                elif destination.read_text(encoding="utf-8") != rendered:
-                    raise ValueError(
-                        "materialized Planner route differs from its saved revision"
-                    )
-                metadata["revision_base_ref"] = base_ref
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                return _commit_failure_result(
-                    root,
-                    handle,
-                    agent_id=normalized_agent,
-                    round_index=round_index,
-                    reason_code="route_revision_invalid",
-                    message=str(exc),
-                    failure_class="REPRESENTATION",
-                    metadata=metadata,
-                )
-    problem = validate_specialist_output(
-        destination,
-        allow_json=normalized_agent == "framer",
-    )
+        try:
+            patch_ref = patch.relative_to(root).as_posix()
+            if not base_ref or (root / base_ref).resolve() == destination.resolve():
+                raise ValueError("revision requires a separate frozen base")
+            rendered = (
+                rendered_revision
+                if rendered_revision is not None
+                else render_revision(root, patch_ref, base_ref=base_ref)
+            )
+            if not destination.exists():
+                _write_text_atomic(destination, rendered)
+            elif destination.read_text(encoding="utf-8") != rendered:
+                raise ValueError("materialized Planner route differs from its saved revision")
+            metadata["revision_base_ref"] = base_ref
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return fail("route_revision_invalid", str(exc), call=handle, failure_class="REPRESENTATION")
+    problem = validate_specialist_output(destination, allow_json=agent_id == "framer")
     if problem:
-        return _commit_failure_result(
-            root,
-            handle,
-            agent_id=normalized_agent,
-            round_index=round_index,
-            reason_code="specialist_output_missing_or_invalid",
-            message=problem,
-            failure_class="INTERFACE",
-            metadata=metadata,
-        )
+        return fail("specialist_output_missing_or_invalid", problem, call=handle)
 
     if memory_enabled and (saved_revision is not None or not author_delivery.is_file()):
         _write_json_atomic(
@@ -356,11 +256,11 @@ def run_specialist(
             {"handle": asdict(handle), "manuscript": memory_binding(root, requested_ref),
              **({"revision": saved_revision} if saved_revision else {})},
         )
-    if normalized_agent == "planner" and frozen:
-        result_stub = {"agent_id": normalized_agent, "deliverable_ref": requested_ref}
-        assignment_ref = str(
-            destination.parent.relative_to(root) / "assignment/task.json"
-        )
+    if agent_id == "planner" and frozen:
+        from pace.agents.planner import build_delivery_instructions
+
+        result_stub = {"agent_id": agent_id, "deliverable_ref": requested_ref}
+        assignment_ref = str(destination.parent.relative_to(root) / "assignment/task.json")
         relations_ref = str(Path(requested_ref).with_name("route_relations.json"))
         defaults = {"route_ref": requested_ref, "branch_id": frozen["branch_id"]} if standard_research(root) else {}
         if defaults:
@@ -404,9 +304,7 @@ def run_specialist(
                     repair_refs=repair_refs,
                     manuscript_ref=requested_ref,
                     diagnostics=str(exc),
-                    delivery=specialist_module(
-                        normalized_agent
-                    ).build_delivery_instructions(root, requested_ref, frozen),
+                    delivery=build_delivery_instructions(root, requested_ref, frozen),
                 ),
                 workdir=root,
                 call_name=call_name + "_handoff_correction",
@@ -426,33 +324,22 @@ def run_specialist(
             try:
                 if repair.transport_status != "SUCCESS":
                     raise ValueError(repair.error_code)
-                check_binding(
-                    root, json.loads(author_delivery.read_text())["manuscript"]
-                )
+                check_binding(root, json.loads(author_delivery.read_text())["manuscript"])
                 validate_relations()
             except (ValueError, OSError, KeyError, TypeError) as repair_error:
-                return _commit_failure_result(
-                    root,
-                    repair,
-                    agent_id=normalized_agent,
-                    round_index=round_index,
-                    reason_code="research_handoff_invalid",
-                    message=str(repair_error),
-                    failure_class="REPRESENTATION",
-                    metadata=metadata,
-                )
+                return fail("research_handoff_invalid", str(repair_error), call=repair, failure_class="REPRESENTATION")
             commit_artifact_call_success(
                 repair, workdir=root, artifact_ref=requested_ref, metadata=metadata
             )
     response_ref = handle.response_ref
-    result = SpecialistAdapterResult(
-        agent_id=normalized_agent,
+    result = asdict(SpecialistAdapterResult(
+        agent_id=agent_id,
         status="SUCCEEDED",
         call_id=handle.call_id,
         deliverable_ref=requested_ref,
         response_ref=response_ref,
-    ).to_json()
-    if normalized_agent == "research" and response_ref:
+    ))
+    if agent_id == "research" and response_ref:
         try:
             response, _ = load_model_json(unwrap_json_response((root / response_ref).read_text(encoding="utf-8")))
         except (OSError, ValueError):
@@ -468,7 +355,7 @@ def run_specialist(
     memory_draft = destination.with_name("memory_note.md")
     if not single_candidate and memory_draft.is_file():
         published.append(memory_draft.relative_to(root).as_posix())
-    if normalized_agent == "survey":
+    if agent_id == "survey":
         result["external_retrieval_enabled"] = metadata["external_retrieval_enabled"]
         published.extend(
             path.relative_to(root).as_posix()
@@ -482,12 +369,7 @@ def run_specialist(
     # Survey to run again merely because the adapter did not return normally.
     if on_accept is not None:
         on_accept(result)
-    commit_artifact_call_success(
-        handle,
-        workdir=root,
-        artifact_ref=requested_ref,
-        metadata=metadata,
-    )
+    commit_artifact_call_success(handle, workdir=root, artifact_ref=requested_ref, metadata=metadata)
     return result
 
 
@@ -500,9 +382,7 @@ def validate_specialist_output(path: Path, *, allow_json: bool = False) -> str:
     try:
         text = candidate.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError) as exc:
-        return (
-            f"cannot read specialist output as UTF-8 text: {type(exc).__name__}: {exc}"
-        )
+        return f"cannot read specialist output as UTF-8 text: {type(exc).__name__}: {exc}"
     if not text:
         return "required specialist output file is empty"
     # A structured control response is not a mathematical deliverable.  Do
@@ -514,121 +394,6 @@ def validate_specialist_output(path: Path, *, allow_json: bool = False) -> str:
     if isinstance(parsed, (dict, list)) and not allow_json:
         return "required specialist output cannot be a control JSON response"
     return ""
-
-
-def _commit_failure_result(
-    root: Path,
-    handle: ArtifactCallHandle,
-    *,
-    agent_id: str,
-    round_index: int,
-    reason_code: str,
-    message: str,
-    failure_class: str,
-    metadata: Mapping[str, Any],
-) -> dict[str, Any]:
-    failure = _write_failure(
-        root,
-        agent_id=agent_id,
-        round_index=round_index,
-        reason_code=reason_code,
-        message=message,
-        failure_class="HOST_INTERFACE"
-        if failure_class == "INTERFACE"
-        else failure_class,
-        call_id=handle.call_id,
-    )
-    diagnostics_ref = str(failure.get("diagnostics_ref") or "")
-    commit_artifact_call_failure(
-        handle,
-        workdir=root,
-        failure_class=failure_class,
-        retry_class=handle.retry_class or "NONE",
-        diagnostics_ref=diagnostics_ref,
-        metadata=dict(metadata),
-    )
-    return failure
-
-
-def _write_failure(
-    root: Path,
-    *,
-    agent_id: str,
-    round_index: int,
-    reason_code: str,
-    message: str,
-    failure_class: str,
-    call_id: str,
-) -> dict[str, Any]:
-    # Keep adapter artifacts in the same roundN layout as the
-    # Director-led engine.  A single canonical path is required for resume
-    # and for promoting failure diagnostics into the next public snapshot.
-    ref = (
-        f"{work_ref(root)}/round{max(1, int(round_index or 1))}/specialist_failure.json"
-    )
-    payload = {
-        "schema_version": "director_led_specialist_failure/v1",
-        "agent_id": agent_id,
-        "status": "INTERFACE_FAILED" if failure_class == "HOST_INTERFACE" else "FAILED",
-        "failure_class": failure_class,
-        "reason_code": reason_code,
-        "message": str(message),
-        "call_id": call_id,
-        "authority": "SEARCH_CONTEXT_ONLY",
-    }
-    path = root / ref
-    if path_has_symlink_component(root, path):
-        raise ValueError("specialist failure path must not contain a symlink")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path_has_symlink_component(root, path):
-        raise ValueError("specialist failure path must not contain a symlink")
-    _write_json_atomic(path, payload)
-    return SpecialistAdapterResult(
-        agent_id=agent_id,
-        status="INTERFACE_FAILED",
-        call_id=call_id,
-        failure_class=failure_class,
-        reason_code=reason_code,
-        diagnostics_ref=ref,
-    ).to_json()
-
-
-def _safe_output_path(root: Path, output_ref: str) -> Path:
-    raw = str(output_ref or "").strip().replace("\\", "/")
-    path = Path(raw)
-    if (
-        not raw
-        or path.is_absolute()
-        or PureWindowsPath(raw).is_absolute()
-        or ".." in path.parts
-        or is_private_transport_path(path)
-    ):
-        raise ValueError(
-            "specialist output ref must be a relative path under the run workspace"
-        )
-    root_path = Path(root)
-    lexical = root_path / raw
-    if path_has_symlink_component(root_path, lexical):
-        raise ValueError("specialist output ref must not contain a symlink")
-    destination = lexical.resolve()
-    try:
-        destination.relative_to(root_path.resolve())
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise ValueError("specialist output ref escapes the run workspace") from exc
-    return destination
-
-
-def _jsonable(value: Any) -> Any:
-    if hasattr(value, "to_json"):
-        try:
-            return value.to_json()
-        except Exception:
-            pass
-    if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(item) for item in value]
-    return value
 
 
 __all__ = [

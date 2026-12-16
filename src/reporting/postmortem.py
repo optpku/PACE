@@ -5,10 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from pace.artifacts.workspace import CURRENT_TURN_REF, utc_now, work_ref
-from pace.reporting.terminal_report import (
-    FinalReportEnvelope,
-    FinalReportEnvelopeError,
-)
+from pace.reporting.terminal_report import FinalReportEnvelope, FinalReportEnvelopeError
 from pace.runtime.json_values import as_dict as _as_dict
 
 
@@ -19,14 +16,10 @@ def postmortem_rescan(
     active: bool = False,
 ) -> dict[str, Any]:
     root = Path(batch_dir)
-    expected = list(
-        dict.fromkeys(str(item) for item in (expected_problem_ids or []) if str(item))
-    )
+    expected = list(dict.fromkeys(str(item) for item in (expected_problem_ids or []) if str(item)))
     discovered = _problem_ids(root)
     problem_ids = expected or discovered
-    problems = [
-        _problem_summary(root, problem_id, active=active) for problem_id in problem_ids
-    ]
+    problems = [_problem_summary(root, problem_id, active=active) for problem_id in problem_ids]
     completed = sum(row["artifact_class"] == "final_report" for row in problems)
     summary = {
         "schema_version": "runner_summary/v4",
@@ -45,10 +38,7 @@ def postmortem_rescan(
     return summary
 
 
-def write_binary_batch_aggregate(
-    batch_dir: Path,
-    problems: list[dict[str, Any]],
-) -> dict[str, Any]:
+def write_binary_batch_aggregate(batch_dir: Path, problems: list[dict[str, Any]]) -> None:
     root = Path(batch_dir)
     rows = [_aggregate_row(row) for row in problems if isinstance(row, dict)]
     counts = {
@@ -68,18 +58,13 @@ def write_binary_batch_aggregate(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    return payload
 
 
 def _aggregate_row(problem: dict[str, Any]) -> dict[str, Any]:
-    report_path = (
-        Path(problem["final_report_file"]) if problem.get("final_report_file") else None
-    )
+    report_path = Path(problem["final_report_file"]) if problem.get("final_report_file") else None
     report = _read_json(report_path)
     is_terminal = _is_terminal_report(report)
-    result = (
-        str(report.get("result") or "missing").upper() if is_terminal else "missing"
-    )
+    result = str(report.get("result") or "missing").upper() if is_terminal else "missing"
     return {
         "problem_id": str(problem.get("problem_id") or ""),
         "result": result,
@@ -140,9 +125,7 @@ def _run_summary(run_dir: Path) -> dict[str, Any]:
         "final_report_file": str(report) if is_terminal else "",
         "run_status": str(payload.get("run_status") or "") if is_terminal else "",
         "result": str(payload.get("result") or "") if is_terminal else "",
-        "termination_owner": (
-            str(payload.get("termination_owner") or "") if is_terminal else ""
-        ),
+        "termination_owner": (str(payload.get("termination_owner") or "") if is_terminal else ""),
         "operational_failure_owner": (
             str(payload.get("operational_failure_owner") or "") if is_terminal else ""
         ),

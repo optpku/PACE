@@ -48,9 +48,7 @@ def run(llm, prompt, *, workdir, input_refs, agent_home):
     )
 
 
-def build_instructions(
-    *, workdir: Path, resources: Path, mode: str | None = None
-) -> str:
+def build_instructions(*, workdir: Path, resources: Path) -> str:
     from pace.agents.prompt_composer import compose_instructions
 
     return compose_instructions(

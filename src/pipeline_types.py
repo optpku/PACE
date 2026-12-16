@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-from pace.artifacts.workspace import RunWorkspace
-from pace.model_defaults import default_resource_variant
+_STANDARD_MODELS = {
+    "gpt-5.5": {"medium", "high", "xhigh"},
+    "gpt-5.6-sol": {"high", "xhigh"},
+    "gpt-6.1-sol": {"medium", "high", "xhigh"},
+}
 
 MAX_PROOF_STATES = 16
 DEFAULT_PROOF_LOOPS = 5
@@ -39,7 +41,7 @@ class PipelineConfig:
     def __post_init__(self) -> None:
         if self.mode not in {None, "proof", "research"}:
             raise ValueError("mode must be proof or research")
-        for name in ("max_calls", "max_seconds", "max_rounds", "rci_exploration_seconds"):
+        for name in ("max_calls", "max_seconds", "max_rounds", "max_proof_states", "rci_exploration_seconds"):
             value = getattr(self, name)
             if value is not None and (type(value) is not int or value < 1):
                 raise ValueError(f"{name} must be a positive integer")
@@ -49,14 +51,10 @@ class PipelineConfig:
             raise ValueError(f"unsupported web search mode: {self.web_search_mode}")
         variant = self.resource_variant
         if variant is None:
-            variant = default_resource_variant(self.model, self.reasoning_effort)
+            variant = "standard" if self.reasoning_effort in _STANDARD_MODELS.get(self.model, ()) else "weak"
         if variant not in {"standard", "weak"}:
             raise ValueError(f"unsupported resource variant: {variant}")
         object.__setattr__(self, "resource_variant", variant)
-        if self.max_proof_states is not None and (
-            type(self.max_proof_states) is not int or self.max_proof_states < 1
-        ):
-            raise ValueError("max_proof_states must be a positive integer")
         object.__setattr__(
             self,
             "web_search_model",
@@ -68,15 +66,6 @@ class PipelineConfig:
             str(self.web_search_reasoning_effort or "").strip()
             or str(self.reasoning_effort or "").strip(),
         )
-
-
-@dataclass(frozen=True)
-class RecoveryRequest:
-    """One exact committed continuation; recovery never chooses a new action."""
-
-    workspace: RunWorkspace
-    checkpoint: dict[str, Any]
-    continuation_action: str
 
 
 @dataclass(frozen=True)

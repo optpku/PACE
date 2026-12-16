@@ -57,12 +57,11 @@ def _share_tool(access):
     return function_tool(research_graph.SHARE, description, fields, ["about", "text"])
 
 
-def configure(view, llm, record, deadline=None):
+def configure(view, llm, record):
     """The host binds scope and endpoint. Neither can be supplied by a model."""
     view.review_llm = llm
     view.graph_call = record.get("call_id", "")
     view.review_round = record.get("round_index", 0)
-    view.review_deadline = deadline
     view.theorem_url = ""
     view.research_names = set()
     if view.blind or (view.declared_only and view.role not in AUTHORS):

@@ -3,13 +3,14 @@
 import json
 
 from pace.agents.prompt_composer import compose_instructions
+from pace.artifacts.workspace import work_ref
 from pace.runtime.prompts import rci_local_handoff_template, standard_workflow, prompt_root, render_prompt_template
 
-from .roles import AUTHORS, RCI_SKILL_CORE_REF, resolve_skill_refs, role_binding
+from .roles import AUTHORS, RCI_SKILL_CORE_REF, ROLE_BINDINGS
 
 
 def instruction_refs(phase: str) -> tuple[str, ...]:
-    binding = role_binding(phase)
+    binding = ROLE_BINDINGS[phase]
     return (
         "rci/shared/instructions.md",
         *(("shared/findings_identity.md",) if phase in AUTHORS else ()),
@@ -19,15 +20,14 @@ def instruction_refs(phase: str) -> tuple[str, ...]:
 
 
 def skill_refs(phase: str, *, workdir) -> tuple[str, ...]:
-    return resolve_skill_refs(
-        workdir, (*role_binding(phase).skill_refs, RCI_SKILL_CORE_REF)
-    )
+    refs = (*ROLE_BINDINGS[phase].skill_refs, RCI_SKILL_CORE_REF)
+    return tuple(work_ref(workdir, ref) for ref in dict.fromkeys(refs))
 
 
 def build_instructions(*, phase: str, workdir) -> str:
     body = compose_instructions(
         workdir=workdir,
-        role=role_binding(phase).role,
+        role=ROLE_BINDINGS[phase].role,
         resources=prompt_root(workdir),
         refs=instruction_refs(phase),
     )

@@ -15,8 +15,6 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from dataclasses import field as dataclass_field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,9 +24,10 @@ from pace.agents.director.recovery import (
     load_operational_checkpoint,
 )
 from pace.orchestrator.writing.tasks import active_writing_request, pending_writing_request
-from pace.artifacts.workspace import RunWorkspace, work_ref
+from pace.artifacts.workspace import RunWorkspace, utc_now, work_ref, write_json_atomic
 from pace.runtime.processes import terminate_process_tree
 from pace.artifacts.setup import load_setup
+from pace.artifacts.events import read_events
 from pace.agents.director.findings import pending_finding_checks
 from pace.artifacts.delivery_pause import delivery_pause
 
@@ -58,15 +57,11 @@ class SuiteProfile:
     problem_suffixes: tuple[str, ...]
     example_ids: tuple[str, ...]
 
-    @property
-    def root(self) -> Path:
-        return self.file.parent
-
 
 @dataclass
 class _ProblemProgress:
     run_dir: Path | None = None
-    seen_event_ids: set[str] = dataclass_field(default_factory=set)
+    last_sequence: int = 0
     checkpoint_signature: tuple[Any, ...] = ()
     latest_stage: str = "startup"
     semantic_started: int = 0
@@ -78,9 +73,7 @@ def _load_suite_profile(path: Path) -> SuiteProfile:
     profile_file = path.expanduser().resolve()
     value = _read_object(profile_file)
     if value.get("schema_version") != SUITE_PROFILE_SCHEMA:
-        raise ValueError(
-            f"suite_profile.schema_version must be {SUITE_PROFILE_SCHEMA!r}"
-        )
+        raise ValueError(f"suite_profile.schema_version must be {SUITE_PROFILE_SCHEMA!r}")
     description = str(value.get("description") or "").strip()
     if not description:
         raise ValueError("suite_profile.description must not be empty")
@@ -130,11 +123,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print the selected commands without starting a model call",
     )
-    parser.add_argument(
-        "--ids",
-        default="",
-        help="comma-separated problem IDs from the selected suite",
-    )
+    parser.add_argument("--ids", default="", help="comma-separated problem IDs from the selected suite")
     parser.add_argument(
         "--limit",
         type=int,
@@ -162,10 +151,6 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     return parser
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _read_object(path: Path) -> dict[str, Any]:
@@ -206,17 +191,7 @@ def _resolve_from_config(config_file: Path, value: Any, field: str) -> Path:
     return path.resolve()
 
 
-def _validate_config(
-    config_file: Path,
-    config: dict[str, Any],
-    profile: SuiteProfile,
-) -> tuple[
-    dict[str, Any],
-    dict[str, Any],
-    dict[str, Any],
-    dict[str, Any],
-    Path,
-]:
+def _validate_config(config_file: Path, config: dict, profile: SuiteProfile) -> tuple[dict, dict, dict, dict, Path]:
     if config.get("schema_version") != CONFIG_SCHEMA:
         raise ValueError(f"config.schema_version must be {CONFIG_SCHEMA!r}")
     dataset = _object(config.get("dataset"), "config.dataset")
@@ -241,9 +216,7 @@ def _validate_config(
 
     auth_mode = str(codex.get("authentication_mode") or "").strip()
     if auth_mode not in {"api_key", "existing_codex_login"}:
-        raise ValueError(
-            "config.codex.authentication_mode must be api_key or existing_codex_login"
-        )
+        raise ValueError("config.codex.authentication_mode must be api_key or existing_codex_login")
     provider_name = str(codex.get("provider_name") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_]+", provider_name):
         raise ValueError(
@@ -265,20 +238,14 @@ def _validate_config(
         raise ValueError("config.pipeline.provider is unsupported")
     if pipeline.get("provider") in {"responses", "codex-responses"} and auth_mode != "api_key":
         raise ValueError("Responses providers require api_key authentication")
-    if pipeline.get("mode") not in {
-        None,
-        "proof",
-        "research",
-    }:
+    if pipeline.get("mode") not in {None, "proof", "research"}:
         raise ValueError("config.pipeline.mode is unsupported")
     if str(pipeline.get("web_search_mode", "on") or "") not in {"off", "on"}:
         raise ValueError("config.pipeline.web_search_mode is unsupported")
     _positive_int(pipeline.get("timeout_seconds"), "config.pipeline.timeout_seconds")
     if pipeline.get("max_proof_states") is not None:
         if type(pipeline["max_proof_states"]) is not int:
-            raise ValueError(
-                "config.pipeline.max_proof_states must be a positive integer"
-            )
+            raise ValueError("config.pipeline.max_proof_states must be a positive integer")
         _positive_int(pipeline["max_proof_states"], "config.pipeline.max_proof_states")
     _positive_int(
         pipeline.get("transport_max_retries"),
@@ -288,36 +255,21 @@ def _validate_config(
     _positive_int(batch.get("parallel"), "config.batch.parallel")
 
     problems = sorted(problem_dir.glob(problem_glob), key=lambda path: path.name)
-    invalid_names = [
-        path.name
-        for path in problems
-        if not profile.problem_id_pattern.fullmatch(path.stem)
-    ]
-    if invalid_names:
-        raise ValueError("invalid problem filenames: " + ", ".join(invalid_names))
-    invalid_suffixes = [
-        path.name
-        for path in problems
-        if path.suffix.lower() not in profile.problem_suffixes
-    ]
-    if invalid_suffixes:
-        raise ValueError(
-            "unsupported problem filename suffixes: " + ", ".join(invalid_suffixes)
-        )
+    for label, valid in (
+        ("invalid problem filenames", lambda path: profile.problem_id_pattern.fullmatch(path.stem)),
+        ("unsupported problem filename suffixes", lambda path: path.suffix.lower() in profile.problem_suffixes),
+    ):
+        invalid = [path.name for path in problems if not valid(path)]
+        if invalid:
+            raise ValueError(f"{label}: " + ", ".join(invalid))
     if len(problems) != expected_count:
-        raise ValueError(
-            f"expected {expected_count} problems, found {len(problems)} in {problem_dir}"
-        )
+        raise ValueError(f"expected {expected_count} problems, found {len(problems)} in {problem_dir}")
     if len({path.stem for path in problems}) != len(problems):
         raise ValueError("problem IDs are not unique")
     return dataset, codex, pipeline, batch, problem_dir
 
 
-def _configured_secret(
-    config: dict[str, Any],
-    *,
-    value_field: str,
-) -> str:
+def _configured_secret(config: dict[str, Any], *, value_field: str) -> str:
     value = str(config.get(value_field) or "").strip()
     if value:
         return value
@@ -341,14 +293,8 @@ def _resolve_real_codex(codex: dict[str, Any]) -> str:
 
 def _credential_status(codex: dict[str, Any]) -> dict[str, Any]:
     auth_mode = str(codex["authentication_mode"])
-    base_url = _configured_secret(
-        codex,
-        value_field="base_url",
-    )
-    api_key = _configured_secret(
-        codex,
-        value_field="api_key",
-    )
+    base_url = _configured_secret(codex, value_field="base_url")
+    api_key = _configured_secret(codex, value_field="api_key")
     base_url_valid = base_url.startswith(("https://", "http://"))
     ready = auth_mode == "existing_codex_login" or bool(base_url_valid and api_key)
     return {
@@ -392,10 +338,7 @@ def _select_problems(
     selected_ids = (
         _normalize_requested_ids(cli_ids, profile)
         if cli_ids.strip()
-        else _normalize_requested_ids(
-            ",".join(str(item) for item in configured_ids),
-            profile,
-        )
+        else _normalize_requested_ids(",".join(str(item) for item in configured_ids), profile)
     )
     if selected_ids:
         by_id = {path.stem: path for path in problems}
@@ -406,21 +349,6 @@ def _select_problems(
     if limit < 0:
         raise ValueError("--limit must be nonnegative")
     return problems[:limit] if limit else problems
-
-
-def _output_paths(
-    config_file: Path,
-    batch: dict[str, Any],
-) -> tuple[Path, Path, Path]:
-    return (
-        _resolve_from_config(
-            config_file, batch.get("output_dir"), "config.batch.output_dir"
-        ),
-        _resolve_from_config(config_file, batch.get("log_dir"), "config.batch.log_dir"),
-        _resolve_from_config(
-            config_file, batch.get("state_dir"), "config.batch.state_dir"
-        ),
-    )
 
 
 def _problem_workspace(output_dir: Path, problem_id: str) -> Path | None:
@@ -434,10 +362,7 @@ def _terminal_record(run_dir: Path | None) -> dict[str, Any] | None:
     report = run_dir / work_ref(run_dir, "final_report.json")
     if report.is_symlink() or not report.is_file():
         return None
-    try:
-        value = _read_object(report)
-    except (TypeError, ValueError):
-        return None
+    value = _read_json_quiet(report)
     if str(value.get("run_status") or "").lower() not in TERMINAL_RUN_STATUSES:
         return None
     return value
@@ -476,26 +401,39 @@ def _is_resumable_run(run_dir: Path | None) -> bool:
 
 def _read_json_quiet(path: Path) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+        return _read_object(path)
+    except (TypeError, ValueError):
         return {}
-    return value if isinstance(value, dict) else {}
 
 
-def _read_jsonl_quiet(path: Path) -> list[dict[str, Any]]:
+def _new_calls(state: _ProblemProgress, *, replay=False):
+    """Consume the same committed journal when attaching to and polling a run."""
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeError):
+        rows = read_events(state.run_dir, after=state.last_sequence)
+    except (OSError, ValueError, KeyError):
         return []
-    rows: list[dict[str, Any]] = []
-    for line in lines:
-        try:
-            value = json.loads(line)
-        except json.JSONDecodeError:
+    messages = []
+    for row in rows:
+        state.last_sequence = row["sequence"]
+        kind = row.get("event_kind")
+        stage = _safe_progress_label(row.get("stage") or row.get("role") or row.get("call_name"))
+        if kind == "TRANSPORT_ATTEMPT_STARTED":
+            attempt = int(row.get("attempt_index") or 0)
+            if not replay and attempt > 1:
+                messages.append(f"stage={stage} transport_retry={attempt}")
             continue
-        if isinstance(value, dict):
-            rows.append(value)
-    return rows
+        if kind == "SEMANTIC_CALL_STARTED":
+            state.semantic_started += 1
+            status = "started"
+        elif kind in _SEMANTIC_TERMINAL_EVENTS and not row.get("suppressed"):
+            state.semantic_finished += 1
+            status = _SEMANTIC_TERMINAL_EVENTS[kind]
+        else:
+            continue
+        state.latest_stage = stage
+        if not replay:
+            messages.append(f"stage={stage} model_call={status} calls={state.semantic_finished}/{state.semantic_started}")
+    return messages
 
 
 def _safe_progress_label(value: Any, *, fallback: str = "pipeline") -> str:
@@ -553,44 +491,10 @@ def _initialize_progress(run_dir: Path | None) -> _ProblemProgress:
     state = _ProblemProgress(run_dir=run_dir, last_output_at=time.monotonic())
     if run_dir is None:
         return state
-    rows = _read_jsonl_quiet(run_dir / work_ref(run_dir, "events.jsonl"))
-    state.seen_event_ids = {
-        str(row.get("event_id") or "") for row in rows if str(row.get("event_id") or "")
-    }
-    state.semantic_started = sum(
-        row.get("event_kind") == "SEMANTIC_CALL_STARTED" for row in rows
-    )
-    state.semantic_finished = sum(
-        row.get("event_kind") in _SEMANTIC_TERMINAL_EVENTS for row in rows
-    )
-    latest_started = next(
-        (
-            row
-            for row in reversed(rows)
-            if row.get("event_kind") == "SEMANTIC_CALL_STARTED"
-        ),
-        {},
-    )
-    state.latest_stage = _safe_progress_label(
-        latest_started.get("stage")
-        or latest_started.get("role")
-        or latest_started.get("call_name"),
-        fallback="resume",
-    )
+    state.latest_stage = "resume"
+    _new_calls(state, replay=True)
     state.checkpoint_signature = _checkpoint_progress(run_dir)[0]
     return state
-
-
-def _active_progress_run_dir(
-    output_dir: Path,
-    problem_id: str,
-    *,
-    action: str,
-    previous_run_dir: Path | None,
-) -> Path | None:
-    if action == "resume":
-        return previous_run_dir
-    return _problem_workspace(output_dir, problem_id)
 
 
 def _report_problem_progress(
@@ -614,62 +518,19 @@ def _report_problem_progress(
         started=started,
         now=now,
     )
-    run_dir = _active_progress_run_dir(
-        output_dir,
-        problem_id,
-        action=action,
-        previous_run_dir=previous_run_dir,
-    )
+    run_dir = previous_run_dir if action == "resume" else _problem_workspace(output_dir, problem_id)
     if run_dir is not None and run_dir != state.run_dir:
         state.run_dir = run_dir
-        state.seen_event_ids.clear()
+        state.last_sequence = 0
         state.checkpoint_signature = ()
         _console_print(console_lock, f"{prefix} workspace={run_dir}")
         state.last_output_at = now
 
     emitted = False
     if state.run_dir is not None:
-        rows = _read_jsonl_quiet(
-            state.run_dir / work_ref(state.run_dir, "events.jsonl")
-        )
-        for row in rows:
-            event_id = str(row.get("event_id") or "")
-            if not event_id or event_id in state.seen_event_ids:
-                continue
-            state.seen_event_ids.add(event_id)
-            kind = str(row.get("event_kind") or "")
-            stage = _safe_progress_label(
-                row.get("stage") or row.get("role") or row.get("call_name"),
-            )
-            if kind == "SEMANTIC_CALL_STARTED":
-                state.semantic_started += 1
-                state.latest_stage = stage
-                _console_print(
-                    console_lock,
-                    f"{prefix} stage={stage} model_call=started "
-                    f"calls={state.semantic_finished}/{state.semantic_started}",
-                )
-                emitted = True
-            elif kind in _SEMANTIC_TERMINAL_EVENTS and not bool(row.get("suppressed")):
-                state.semantic_finished += 1
-                state.latest_stage = stage
-                status = _SEMANTIC_TERMINAL_EVENTS[kind]
-                _console_print(
-                    console_lock,
-                    f"{prefix} stage={stage} model_call={status} "
-                    f"calls={state.semantic_finished}/{state.semantic_started}",
-                )
-                emitted = True
-            elif (
-                kind == "TRANSPORT_ATTEMPT_STARTED"
-                and int(row.get("attempt_index") or 0) > 1
-            ):
-                _console_print(
-                    console_lock,
-                    f"{prefix} stage={stage} transport_retry="
-                    f"{int(row.get('attempt_index') or 0)}",
-                )
-                emitted = True
+        for message in _new_calls(state):
+            _console_print(console_lock, f"{prefix} {message}")
+            emitted = True
 
         signature, checkpoint_text = _checkpoint_progress(state.run_dir)
         if signature and signature != state.checkpoint_signature:
@@ -689,27 +550,6 @@ def _report_problem_progress(
         )
         _console_print(console_lock, f"{prefix} running {location}")
         state.last_output_at = now
-
-
-def _common_cli_args(
-    codex: dict[str, Any],
-    pipeline: dict[str, Any],
-) -> list[str]:
-    args = [
-        "--provider",
-        str(pipeline["provider"]),
-        "--model",
-        str(codex["model"]),
-        "--reasoning-effort",
-        str(codex["reasoning_effort"]),
-        "--web-search-mode",
-        str(pipeline.get("web_search_mode", "on")),
-        "--timeout-seconds",
-        str(pipeline["timeout_seconds"]),
-    ]
-    if bool(pipeline.get("profile")):
-        args.append("--profile")
-    return args
 
 
 def _problem_command(
@@ -736,18 +576,8 @@ def _problem_command(
         command.extend(["resume", "--run-dir", str(latest)])
         action = "resume"
     else:
+        command.extend(["run", "--problem", str(problem), "--problem-id", problem_id, "--output", str(output_dir)])
         initial_mode = pipeline.get("mode")
-        command.extend(
-            [
-                "run",
-                "--problem",
-                str(problem),
-                "--problem-id",
-                problem_id,
-                "--output",
-                str(output_dir),
-            ]
-        )
         if initial_mode is not None:
             command.extend(["--mode", initial_mode])
         if codex.get("resource_variant") is not None:
@@ -759,7 +589,14 @@ def _problem_command(
                 _positive_int(pipeline[option], f"config.pipeline.{option}")
                 command.extend(["--" + option.replace("_", "-"), str(pipeline[option])])
         action = "run"
-    command.extend(_common_cli_args(codex, pipeline))
+    command.extend([
+        "--provider", str(pipeline["provider"]), "--model", str(codex["model"]),
+        "--reasoning-effort", str(codex["reasoning_effort"]),
+        "--web-search-mode", str(pipeline.get("web_search_mode", "on")),
+        "--timeout-seconds", str(pipeline["timeout_seconds"]),
+    ])
+    if pipeline.get("profile"):
+        command.append("--profile")
     return action, command, latest, terminal
 
 
@@ -789,16 +626,6 @@ def _subprocess_environment(
     )
     environment["NL_PROOF_CLI_MAX_RETRIES"] = str(pipeline["transport_max_retries"])
     return environment
-
-
-def _atomic_write_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(
-        json.dumps(value, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    os.replace(temporary, path)
 
 
 def _result_from_run(
@@ -842,10 +669,7 @@ def _result_from_run(
     }
 
 
-def _terminate_processes(
-    active: dict[str, subprocess.Popen[str]],
-    lock: threading.Lock,
-) -> None:
+def _terminate_processes(active: dict[str, subprocess.Popen[str]], lock: threading.Lock) -> None:
     with lock:
         processes = list(active.values())
     for process in processes:
@@ -877,7 +701,7 @@ def _run_one(
     problem_id = problem.stem
     log_file = log_dir / f"{problem_id}.log"
     log_file.parent.mkdir(parents=True, exist_ok=True)
-    started_at = _utc_now()
+    started_at = utc_now()
     started = time.monotonic()
     progress = _initialize_progress(previous_run_dir if action == "resume" else None)
     prefix = _progress_prefix(
@@ -886,10 +710,7 @@ def _run_one(
         selection_total=selection_total,
         started=started,
     )
-    _console_print(
-        console_lock,
-        f"{prefix} started action={action} log={log_file}",
-    )
+    _console_print(console_lock, f"{prefix} started action={action} log={log_file}")
     with log_file.open("a", encoding="utf-8") as handle:
         handle.write(f"\n[{started_at}] {shlex.join(command)}\n")
         handle.flush()
@@ -909,7 +730,8 @@ def _run_one(
             )
             active[problem_id] = process
         try:
-            while process.poll() is None:
+            while True:
+                returncode = process.poll()
                 _report_problem_progress(
                     progress,
                     problem_id=problem_id,
@@ -922,20 +744,9 @@ def _run_one(
                     heartbeat_seconds=progress_interval_seconds,
                     console_lock=console_lock,
                 )
+                if returncode is not None:
+                    break
                 time.sleep(PROGRESS_POLL_SECONDS)
-            returncode = int(process.returncode or 0)
-            _report_problem_progress(
-                progress,
-                problem_id=problem_id,
-                selection_index=selection_index,
-                selection_total=selection_total,
-                action=action,
-                previous_run_dir=previous_run_dir,
-                output_dir=output_dir,
-                started=started,
-                heartbeat_seconds=progress_interval_seconds,
-                console_lock=console_lock,
-            )
         finally:
             with active_lock:
                 active.pop(problem_id, None)
@@ -947,30 +758,6 @@ def _run_one(
         log_file=log_file,
         started_at=started_at,
         duration_seconds=time.monotonic() - started,
-    )
-
-
-def _write_batch_state(
-    path: Path,
-    *,
-    config_file: Path,
-    selected_ids: list[str],
-    started_at: str,
-    records: list[dict[str, Any]],
-    finished: bool,
-) -> None:
-    _atomic_write_json(
-        path,
-        {
-            "schema_version": RESULT_SCHEMA,
-            "config_file": str(config_file),
-            "selected_problem_count": len(selected_ids),
-            "selected_problem_ids": selected_ids,
-            "started_at": started_at,
-            "updated_at": _utc_now(),
-            "finished": finished,
-            "records": sorted(records, key=lambda row: str(row["problem_id"])),
-        },
     )
 
 
@@ -1016,15 +803,12 @@ def main(argv: list[str] | None = None) -> int:
         profile = _load_suite_profile(args.suite_profile)
         config_file = args.config
         if config_file is None:
-            local = profile.root / "config.local.json"
-            config_file = local if local.is_file() else profile.root / "config.example.json"
+            folder = profile.file.parent
+            local = folder / "config.local.json"
+            config_file = local if local.is_file() else folder / "config.example.json"
         config_file = config_file.expanduser().resolve()
         config = _read_object(config_file)
-        dataset, codex, pipeline, batch, problem_dir = _validate_config(
-            config_file,
-            config,
-            profile,
-        )
+        dataset, codex, pipeline, batch, problem_dir = _validate_config(config_file, config, profile)
         problems = _select_problems(
             problem_dir,
             dataset,
@@ -1034,7 +818,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         if not problems:
             raise ValueError("no problems were selected")
-        output_dir, log_dir, state_dir = _output_paths(config_file, batch)
+        output_dir, log_dir, state_dir = (
+            _resolve_from_config(config_file, batch.get(key), f"config.batch.{key}")
+            for key in ("output_dir", "log_dir", "state_dir")
+        )
         real_codex = _resolve_real_codex(codex)
         credentials = _credential_status(codex)
         parallel = args.parallel or int(batch["parallel"])
@@ -1121,23 +908,24 @@ def main(argv: list[str] | None = None) -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     log_dir.mkdir(parents=True, exist_ok=True)
     state_dir.mkdir(parents=True, exist_ok=True)
-    started_at = _utc_now()
+    started_at = utc_now()
     state_file = state_dir / "batch_results.json"
     selected_ids = [problem.stem for problem in problems]
-    _write_batch_state(
-        state_file,
-        config_file=config_file,
-        selected_ids=selected_ids,
-        started_at=started_at,
-        records=records,
-        finished=False,
-    )
-    environment = _subprocess_environment(
-        codex,
-        pipeline,
-        credentials,
-        real_codex,
-    )
+
+    def save_batch(*, finished: bool) -> None:
+        write_json_atomic(state_file, {
+            "schema_version": RESULT_SCHEMA,
+            "config_file": str(config_file),
+            "selected_problem_count": len(selected_ids),
+            "selected_problem_ids": selected_ids,
+            "started_at": started_at,
+            "updated_at": utc_now(),
+            "finished": finished,
+            "records": sorted(records, key=lambda row: str(row["problem_id"])),
+        })
+
+    save_batch(finished=False)
+    environment = _subprocess_environment(codex, pipeline, credentials, real_codex)
     active: dict[str, subprocess.Popen[str]] = {}
     active_lock = threading.Lock()
     console_lock = threading.Lock()
@@ -1184,14 +972,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"elapsed={record['duration_seconds']:.1f}s "
                 f"log={record['log_file']}",
             )
-            _write_batch_state(
-                state_file,
-                config_file=config_file,
-                selected_ids=selected_ids,
-                started_at=started_at,
-                records=records,
-                finished=False,
-            )
+            save_batch(finished=False)
             failures = sum(
                 row["status"] not in {"completed", "already_terminal"}
                 for row in records
@@ -1207,23 +988,13 @@ def main(argv: list[str] | None = None) -> int:
             future.cancel()
         _terminate_processes(active, active_lock)
         if isinstance(exc, KeyboardInterrupt):
-            print(
-                "batch interrupted; active problem processes were terminated",
-                file=sys.stderr,
-            )
+            print("batch interrupted; active problem processes were terminated", file=sys.stderr)
             return 130
         raise
     finally:
         executor.shutdown(wait=True, cancel_futures=True)
 
-    _write_batch_state(
-        state_file,
-        config_file=config_file,
-        selected_ids=selected_ids,
-        started_at=started_at,
-        records=records,
-        finished=True,
-    )
+    save_batch(finished=True)
     try:
         _run_postmortem(output_dir, state_dir, selected_ids, environment)
     except RuntimeError as exc:

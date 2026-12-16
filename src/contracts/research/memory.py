@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from copy import deepcopy
 from pathlib import Path, PureWindowsPath
 from urllib.parse import quote, unquote
 
-from pace.artifacts.workspace import is_call_path, is_rci_critic_material, path_has_symlink_component, work_ref
+from pace.artifacts.workspace import is_call_path, is_rci_critic_material, path_has_symlink_component, turn_settings, work_ref
 from pace.runtime.schema import STRING, STRING_LIST, array_of, closed_object, validate_json_instance
 
 ROUTE_VERSION = "route_relations/v1"
@@ -85,28 +86,26 @@ def public_file(root: Path, ref: str) -> Path:
 
 
 def binding(root: Path, ref: str, *, kind="MATHEMATICAL_SOURCE") -> dict:
-    row = {
-        "ref": ref,
-        "sha256": digest(public_file(root, ref).read_bytes()),
-        "kind": kind,
-    }
-    # This snapshot is committed by the Host before a batch is reserved.
-    # Its round directory may subsequently hold a still-running author task.
+    row = {"ref": ref, "sha256": digest(public_file(root, ref).read_bytes()), "kind": kind}
+    if owner := source_result_ref(root, ref):
+        row["source_result_ref"] = owner
+    return row
+
+
+def source_result_ref(root: Path, ref: str) -> str:
+    """Locate the author of a validated source, excluding frozen parent snapshots."""
     if re.fullmatch(r"work/turn\d+/round\d+/progress_snapshot\.json", ref):
-        return row
+        return ""
     for parent in (root / ref).parents:
         if parent == root:
             break
         if (parent / "assignment/task.json").is_file():
-            row["source_result_ref"] = str(
-                parent.relative_to(root) / "agent_result.json"
-            )
-            break
-    return row
+            return str(parent.relative_to(root) / "agent_result.json")
+    return ""
 
 
 def check_binding(root: Path, row: dict) -> None:
-    if binding(root, row["ref"])["sha256"] != row["sha256"]:
+    if digest(public_file(root, row["ref"]).read_bytes()) != row["sha256"]:
         raise ValueError(f"research input version changed: {row['ref']}")
 
 
@@ -136,9 +135,9 @@ def check_source_ownership(root: Path, row: dict, *, local_result_ref="") -> Non
 
 def enabled(root: Path) -> bool:
     path = Path(root) / work_ref(root, "state/research_execution_policy.json")
-    if not path.is_file():
+    policy = turn_settings(path)
+    if policy is None:
         return False
-    policy = json.loads(path.read_text())
     if policy.get("schema_version") != "research_execution_policy/v1" or policy.get("mode") not in {"research", "proof"}:
         raise ValueError("invalid research execution policy")
     return True
@@ -220,9 +219,7 @@ def check_source_locator(path: Path, locator: str) -> None:
             elif isinstance(node, list):
                 nodes.extend(node)
         if matches != 1:
-            raise ValueError(
-                f"route locator must identify one JSON record: {path.name}{locator}"
-            )
+            raise ValueError(f"route locator must identify one JSON record: {path.name}{locator}")
         return
     explicit = re.findall(r"<[^>]+\b(?:id|name)\s*=\s*[\"\']([^\"\']+)[\"\']", text)
     explicit += re.findall(r"\{#([^\s}]+)\}", text)
@@ -231,9 +228,7 @@ def check_source_locator(path: Path, locator: str) -> None:
         heading = re.sub(r"<[^>]+>", "", heading).lower()
         headings.append(re.sub(r"[^\w\-\s]", "", heading).replace(" ", "-"))
     if anchor not in (*explicit, *headings):
-        raise ValueError(
-            f"route locator does not identify an existing section: {path.name}{locator}"
-        )
+        raise ValueError(f"route locator does not identify an existing section: {path.name}{locator}")
 
 
 def _initial_route_group(rows: list, route_ref: str, branch_id: str) -> dict | None:
@@ -275,17 +270,17 @@ def _initial_route_group(rows: list, route_ref: str, branch_id: str) -> dict | N
 
 
 def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="", registered=None,
-                            initial_target=False) -> list[dict]:
+                            initial_target=False) -> None:
     """Normalize unambiguous Planner fields before requesting any model correction."""
     from pace.artifacts.workspace import _write_json_atomic
 
     path = public_file(root, ref)
     if (path.parent / "memory_commit.json").exists():
-        return []  # Committed evidence is immutable.
-    original = read_json(root, ref)
+        return  # Committed evidence is immutable.
+    original = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(original, dict) or original.get("schema_version", ROUTE_VERSION if route_ref else None) != ROUTE_VERSION:
-        return []
-    data = json.loads(json.dumps(original))
+        return
+    data = deepcopy(original)
     errors = []
     if route_ref:
         data.setdefault("schema_version", ROUTE_VERSION)
@@ -357,9 +352,7 @@ def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="",
                 if row.get(locator_key, locator) != locator:
                     raise ValueError("conflicting route reference and section locator")
             except (ValueError, OSError) as exc:
-                errors.append(
-                    {"json_pointer": f"/obligations/{index}/{key}", "message": str(exc)}
-                )
+                errors.append({"json_pointer": f"/obligations/{index}/{key}", "message": str(exc)})
                 continue
             row[key], row[locator_key] = file_ref, locator
             changes.append(
@@ -384,13 +377,10 @@ def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="",
             "changes": changes,
             "original": original,
         }
-        if not any(
-            item["before_sha256"] == repair["before_sha256"] for item in history
-        ):
+        if not any(item["before_sha256"] == repair["before_sha256"] for item in history):
             _write_json_atomic(audit, [*history, repair])
     if data != original:
         _write_json_atomic(path, data)
-    return changes
 
 
 def _route_field_errors(root: Path, data) -> list[dict]:
@@ -527,9 +517,7 @@ def prepare_route(root: Path, ref: str, known: dict, data: dict, *, scoped_versi
     if errors:
         raise ValueError("Invalid Planner obligations: " + json.dumps(errors, ensure_ascii=False))
     # Route premises are acyclic; parent links describe intent, not proof edges.
-    graph = {
-        k: [x for g in v.get("premise_groups", []) for x in g] for k, v in known.items()
-    }
+    graph = {k: [x for g in v.get("premise_groups", []) for x in g] for k, v in known.items()}
     graph.update({r["id"]: [x for g in r["premise_groups"] for x in g] for r in result})
 
     def visit(node, active, done):
@@ -551,23 +539,9 @@ def _premise_alternatives(row: dict) -> list[tuple[str, ...]]:
     return sorted({tuple(sorted(group)) for group in row["premise_groups"]})
 
 
-def prepare_delta(root: Path, ref: str, obligations: dict) -> dict:
-    return prepare_delta_payload(
-        root,
-        read_json(root, ref),
-        obligations,
-        local_result_ref=binding(root, ref).get("source_result_ref", ""),
-    )
-
-
 def application_review_bindings(app: dict) -> list[dict]:
     """Bind an application to its exact target, manuscript, premises and scope."""
-    bindings = [
-        app["target"],
-        app["argument"],
-        *app["premises"],
-        *app["obligation_bindings"],
-    ]
+    bindings = [app["target"], app["argument"], *app["premises"], *app["obligation_bindings"]]
     return list({digest(row): row for row in bindings}.values())
 
 
@@ -867,9 +841,7 @@ def application_is_approved(app: dict, record: dict) -> bool:
     verdict = record["verdict"]
     checks = verdict.get("application_checks", [])
     review = record.get("review_binding")
-    matching = [
-        row for row in checks if row.get("application_key") == app["application_key"]
-    ]
+    matching = [row for row in checks if row.get("application_key") == app["application_key"]]
     return (
         len(matching) == 1
         and matching[0].get("reuse_authorized") is True
@@ -892,9 +864,7 @@ def application_review_identity(app: dict) -> str:
             "obligation_version": app["obligation_version"],
             **({"work_order_digest": app["work_order_digest"]} if "work_order_digest" in app else {}),
             **({"scope_kind": "LOCAL_APPLICATION_SCOPE"} if app.get("work_order_ref") else {}),
-            "evidence": sorted(
-                {digest(row) for row in application_review_bindings(app)}
-            ),
+            "evidence": sorted({digest(row) for row in application_review_bindings(app)}),
         }
     )
 
@@ -962,9 +932,7 @@ def prepare_delta_payload(
         raise ValueError("invalid attempt record; authors cannot grant acceptance")
     for k in ("obstacle_ref", "reopen_condition_ref"):
         if attempt[k]:
-            check_source_ownership(
-                root, bind(attempt[k]), local_result_ref=local_result_ref
-            )
+            check_source_ownership(root, bind(attempt[k]), local_result_ref=local_result_ref)
     if not isinstance(data["applications"], list):
         raise ValueError("applications must be an array")
     grouped, app_ids = {}, set()
@@ -972,9 +940,7 @@ def prepare_delta_payload(
         if not isinstance(app, dict):
             raise ValueError("each application must be an object")
         if set(app) != {"id", "obligation_id", "argument_ref", "premise_refs"}:
-            raise ValueError(
-                "application requires id, obligation_id, argument_ref and premise_refs"
-            )
+            raise ValueError("application requires id, obligation_id, argument_ref and premise_refs")
         if (
             not isinstance(app["id"], str)
             or not app["id"].strip()

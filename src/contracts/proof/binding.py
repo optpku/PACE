@@ -12,19 +12,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from pace.artifacts.workspace import (
-    _write_json_atomic,
-    path_has_symlink_component,
-    work_ref,
-)
-from pace.contracts.problem.target import (
-    target_contract_text,
-    validate_target_contract,
-)
-from pace.contracts.verification.decision import (
-    COMPACT_KERNEL_VERSION,
-    decide_final_result,
-)
+from pace.artifacts.workspace import _write_json_atomic, path_has_symlink_component, work_ref
+from pace.contracts.problem.target import target_contract_text, validate_target_contract
+from pace.contracts.verification.decision import COMPACT_KERNEL_VERSION, decide_final_result
 from pace.runtime.prompts import standard_workflow
 
 MISSING_AUTHORITY_ARTIFACT = "MISSING_AUTHORITY_ARTIFACT"
@@ -32,24 +22,14 @@ MALFORMED_AUTHORITY_ARTIFACT = "MALFORMED_AUTHORITY_ARTIFACT"
 IDENTITY_MISMATCH = "IDENTITY_MISMATCH"
 REF_MISMATCH = "REF_MISMATCH"
 PROOF_BINDING_ERROR_CODES = frozenset(
-    {
-        MISSING_AUTHORITY_ARTIFACT,
-        MALFORMED_AUTHORITY_ARTIFACT,
-        IDENTITY_MISMATCH,
-        REF_MISMATCH,
-    }
+    {MISSING_AUTHORITY_ARTIFACT, MALFORMED_AUTHORITY_ARTIFACT, IDENTITY_MISMATCH, REF_MISMATCH}
 )
 
 
 class ProofBindingError(ValueError):
     """Raised when a canonical proof binding cannot be resolved safely."""
 
-    def __init__(
-        self,
-        message: str,
-        *,
-        code: str = MALFORMED_AUTHORITY_ARTIFACT,
-    ) -> None:
+    def __init__(self, message: str, *, code: str = MALFORMED_AUTHORITY_ARTIFACT) -> None:
         if code not in PROOF_BINDING_ERROR_CODES:
             raise ValueError(f"unsupported proof binding error code: {code}")
         self.code = code
@@ -69,10 +49,7 @@ def load_active_target(root: Path, *, turn_id: str | None = None) -> dict[str, A
     root_path = Path(root).resolve()
     target_path = root_path / work_ref(root, "input/target_contract.json", turn_id=turn_id)
     if path_has_symlink_component(root_path, target_path):
-        raise ProofBindingError(
-            "canonical target contract must not contain a symlink",
-            code=REF_MISMATCH,
-        )
+        raise ProofBindingError("canonical target contract must not contain a symlink", code=REF_MISMATCH)
     value = _read_object(target_path, "canonical target contract")
     problem_path = root_path / work_ref(root, "input/problem.md", turn_id=turn_id)
     if path_has_symlink_component(root_path, problem_path):
@@ -82,22 +59,12 @@ def load_active_target(root: Path, *, turn_id: str | None = None) -> dict[str, A
         )
     try:
         problem_text = problem_path.read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        raise ProofBindingError(
-            f"unable to read canonical problem statement: {problem_path}",
-            code=MISSING_AUTHORITY_ARTIFACT,
-        ) from exc
     except OSError as exc:
-        raise ProofBindingError(
-            f"unable to read canonical problem statement: {problem_path}",
-            code=MALFORMED_AUTHORITY_ARTIFACT,
-        ) from exc
+        code = MISSING_AUTHORITY_ARTIFACT if isinstance(exc, FileNotFoundError) else MALFORMED_AUTHORITY_ARTIFACT
+        raise ProofBindingError(f"unable to read canonical problem statement: {problem_path}", code=code) from exc
     if not problem_text.strip():
-        raise ProofBindingError(
-            "canonical problem statement is empty",
-            code=MALFORMED_AUTHORITY_ARTIFACT,
-        )
-    _, errors = validate_target_contract(value, problem_text=problem_text)
+        raise ProofBindingError("canonical problem statement is empty")
+    errors = validate_target_contract(value)
     if errors:
         raise ProofBindingError(
             "canonical target contract is invalid: " + ", ".join(errors),
@@ -107,17 +74,8 @@ def load_active_target(root: Path, *, turn_id: str | None = None) -> dict[str, A
                 else MALFORMED_AUTHORITY_ARTIFACT
             ),
         )
-    contract_id = str(value.get("contract_id") or "").strip()
-    if not contract_id:
-        raise ProofBindingError(
-            "canonical target contract lacks contract_id",
-            code=MALFORMED_AUTHORITY_ARTIFACT,
-        )
     if not target_contract_text(value):
-        raise ProofBindingError(
-            "canonical target contract lacks a literal target",
-            code=MALFORMED_AUTHORITY_ARTIFACT,
-        )
+        raise ProofBindingError("canonical target contract lacks a literal target")
     # Optional mathematical references remain prompt-owned context.  Only the
     # canonical target file, literal clauses, and contract identity are needed
     # here; validating every arbitrary ``*_ref`` field would make unrelated
@@ -149,10 +107,7 @@ def write_proof_manifest(
         )
     proof_identifier = str(proof_id or "").strip()
     if not proof_identifier:
-        raise ProofBindingError(
-            "proof manifest requires proof_id",
-            code=MALFORMED_AUTHORITY_ARTIFACT,
-        )
+        raise ProofBindingError("proof manifest requires proof_id")
     proof_reference = str(proof_ref or "").strip()
     proof_path = _resolve_relative_path(root, proof_reference, "proof_ref")
     if not proof_path.is_file():
@@ -182,6 +137,12 @@ def write_proof_manifest(
     return manifest_ref
 
 
+def read_bound_artifact(root: Path, ref: str, field: str, label: str) -> dict[str, Any]:
+    """Require a run-local file and object-shaped JSON for each evidence reference."""
+    path = _resolve_relative_path(root, ref, field)
+    return _read_object(path, label)
+
+
 def resolve_proof_binding(
     root: Path,
     *,
@@ -193,10 +154,7 @@ def resolve_proof_binding(
     """Read the explicitly named manifest and bind it to the literal target."""
 
     target = load_active_target(root, turn_id=turn_id)
-    manifest = _read_object(
-        _resolve_relative_path(root, proof_manifest_ref, "proof_manifest_ref"),
-        "proof manifest",
-    )
+    manifest = read_bound_artifact(root, proof_manifest_ref, "proof_manifest_ref", "proof manifest")
     for field, expected in (
         ("proof_id", proof_id),
         ("proof_ref", proof_ref),
@@ -210,9 +168,7 @@ def resolve_proof_binding(
             )
     proof_path = _resolve_relative_path(root, proof_ref, "proof_ref")
     if not proof_path.is_file():
-        raise ProofBindingError(
-            "proof_ref does not point to a file", code=MISSING_AUTHORITY_ARTIFACT
-        )
+        raise ProofBindingError("proof_ref does not point to a file", code=MISSING_AUTHORITY_ARTIFACT)
     return {**manifest, "proof_manifest_ref": proof_manifest_ref}
 
 
@@ -228,12 +184,7 @@ def resolve_verification_binding(
 ) -> dict[str, Any]:
     """Use one persisted identity and acceptance check in every lifecycle phase."""
 
-    binding = _read_object(
-        _resolve_relative_path(
-            root, verification_binding_ref, "verification_binding_ref"
-        ),
-        "verification binding",
-    )
+    binding = read_bound_artifact(root, verification_binding_ref, "verification_binding_ref", "verification binding")
     if binding.get("target_contract_ref") != work_ref(
         root, "input/target_contract.json", turn_id=turn_id
     ):
@@ -264,28 +215,15 @@ def resolve_verification_binding(
             "verification binding target_contract_id is inconsistent",
             code=IDENTITY_MISMATCH,
         )
-    verification = read_verification_report(root, binding["verification_ref"])
-    for field in (
-        "proof_id",
-        "proof_ref",
-        "target_contract_id",
-        "source_authority_ref",
-        "auditor_ref",
-        "kernel_ref",
-    ):
+    verification = read_bound_artifact(root, binding["verification_ref"], "verification_ref", "verification report")
+    for field in ("proof_id", "proof_ref", "target_contract_id", "source_authority_ref", "auditor_ref", "kernel_ref"):
         if verification.get(field) != binding.get(field):
             raise ProofBindingError(
                 f"verification report {field} is inconsistent",
                 code=_binding_mismatch_code(field),
             )
-    auditor = _read_object(
-        _resolve_relative_path(root, binding["auditor_ref"], "auditor_ref"),
-        "Auditor report",
-    )
-    kernel = _read_object(
-        _resolve_relative_path(root, binding["kernel_ref"], "kernel_ref"),
-        "Kernel report",
-    )
+    auditor = read_bound_artifact(root, binding["auditor_ref"], "auditor_ref", "Auditor report")
+    kernel = read_bound_artifact(root, binding["kernel_ref"], "kernel_ref", "Kernel report")
     parts = Path(binding["kernel_ref"]).parts
     turn = (
         parts[1]
@@ -300,9 +238,8 @@ def resolve_verification_binding(
         concise_turn = turn is not None and standard_workflow(root, turn_id=turn)
     except ValueError as exc:
         raise ProofBindingError(str(exc)) from exc
-    if status in {"PASS", "MATH_FAIL"}:
-        if concise_turn != (kernel.get("schema_version") == COMPACT_KERNEL_VERSION):
-            raise ProofBindingError("Kernel receipt differs from its turn's protocol")
+    if status in {"PASS", "MATH_FAIL"} and concise_turn != (kernel.get("schema_version") == COMPACT_KERNEL_VERSION):
+        raise ProofBindingError("Kernel receipt differs from its turn's protocol")
     if status == "NOT_RUN":
         from pace.contracts.research.memory import digest
 
@@ -320,51 +257,27 @@ def resolve_verification_binding(
         proof_ref=binding["proof_ref"],
         target_contract_id=binding["target_contract_id"],
     )
-    final_result = _read_object(
-        _resolve_relative_path(
-            root, verification["final_result_ref"], "final_result_ref"
-        ),
-        "final result",
-    )
+    final_result = read_bound_artifact(root, verification["final_result_ref"], "final_result_ref", "final result")
     expected = decide_final_result(auditor=auditor, kernel=kernel)
-    if (
-        expected["verification_interface_failures"]
-        or expected["failure_owner"] == "INTERFACE"
-    ):
-        raise ProofBindingError(
-            "verifier interface failure cannot form a mathematical binding"
-        )
+    if expected["verification_interface_failures"] or expected["failure_owner"] == "INTERFACE":
+        raise ProofBindingError("verifier interface failure cannot form a mathematical binding")
     if final_result != expected:
-        raise ProofBindingError(
-            "persisted final result disagrees with Auditor and Kernel"
-        )
+        raise ProofBindingError("persisted final result disagrees with Auditor and Kernel")
     status = expected["result"]
     binding_status = "VERIFIED" if status == "PASS" else "MATH_FAIL"
     if binding.get("binding_status") != binding_status:
-        raise ProofBindingError(
-            "verification binding disagrees with the explicit verdicts"
-        )
+        raise ProofBindingError("verification binding disagrees with the explicit verdicts")
     blockers = final_result["canonical_blockers"]
     blocker_ref = binding.get("blocker_ref", "")
     if bool(blockers) != bool(blocker_ref):
-        raise ProofBindingError(
-            "verification binding blocker_ref disagrees with delivered evidence"
-        )
+        raise ProofBindingError("verification binding blocker_ref disagrees with delivered evidence")
     if blocker_ref and _resolve_json_pointer(root, blocker_ref) != blockers[0]:
         raise ProofBindingError(
             "blocker_ref does not resolve to the canonical blocker", code=REF_MISMATCH
         )
-    source = _read_object(
-        _resolve_relative_path(
-            root, binding["source_authority_ref"], "source_authority_ref"
-        ),
-        "source authority",
-    )
-    frozen = _read_object(
-        _resolve_relative_path(
-            root, binding.get("verification_inputs_ref", ""), "verification_inputs_ref"
-        ),
-        "verification input snapshot",
+    source = read_bound_artifact(root, binding["source_authority_ref"], "source_authority_ref", "source authority")
+    frozen = read_bound_artifact(
+        root, binding.get("verification_inputs_ref", ""), "verification_inputs_ref", "verification input snapshot",
     )
     proof_text = _resolve_relative_path(
         root, binding["proof_ref"], "proof_ref"
@@ -417,15 +330,6 @@ def resolve_verification_binding(
     }
 
 
-def read_verification_report(root: Path, reference: str) -> dict[str, Any]:
-    """Read the Host's reference index, never a second copy of the reports."""
-
-    return _read_object(
-        _resolve_relative_path(root, reference, "verification_ref"),
-        "verification report",
-    )
-
-
 def resolve_verification(
     root: Path,
     receipt: Mapping[str, Any],
@@ -447,19 +351,12 @@ def resolve_verification(
             verification_ref=receipt["verification_ref"],
         )
         if resolved["status"] != status:
-            raise ProofBindingError(
-                "verifier delivery disagrees with the persisted binding"
-            )
+            raise ProofBindingError("verifier delivery disagrees with the persisted binding")
         return resolved
     if receipt["verification_binding_ref"]:
-        raise ProofBindingError(
-            "an interface error cannot claim a mathematical binding"
-        )
-    report = read_verification_report(root, receipt["verification_ref"])
-    for field, expected in (
-        ("target_contract_id", target_contract_id),
-        ("proof_ref", candidate_ref),
-    ):
+        raise ProofBindingError("an interface error cannot claim a mathematical binding")
+    report = read_bound_artifact(root, receipt["verification_ref"], "verification_ref", "verification report")
+    for field, expected in (("target_contract_id", target_contract_id), ("proof_ref", candidate_ref),):
         if report.get(field) and report[field] != expected:
             raise ProofBindingError(
                 f"failed verifier {field} is inconsistent",
@@ -469,7 +366,7 @@ def resolve_verification(
     for role in ("auditor", "kernel"):
         reference = report.get(f"{role}_ref")
         reports[role] = (
-            _read_object(_resolve_relative_path(root, reference, f"{role}_ref"), role)
+            read_bound_artifact(root, reference, f"{role}_ref", role)
             if reference
             else {}
         )
@@ -482,10 +379,7 @@ def resolve_verification(
             proof_ref=report["proof_ref"],
             target_contract_id=report["target_contract_id"],
         )
-    final = _read_object(
-        _resolve_relative_path(root, report["final_result_ref"], "final_result_ref"),
-        "final result",
-    )
+    final = read_bound_artifact(root, report["final_result_ref"], "final_result_ref", "final result")
     return {
         "status": status,
         "target_complete": False,
@@ -510,7 +404,7 @@ def read_scope_basis(root: Path, basis: Mapping, proof_ref: str, target_contract
             or basis["auditor_ref"] != str(original.parent / "verification/proof_contract_audit.json")):
         raise ProofBindingError("scope basis must name an earlier whole review in this turn")
     source = _resolve_relative_path(root, basis["proof_ref"], "previous proof")
-    audit = _read_object(_resolve_relative_path(root, basis["auditor_ref"], "previous scope audit"), "prior audit")
+    audit = read_bound_artifact(root, basis["auditor_ref"], "previous scope audit", "prior audit")
     if (audit.get("authority") != "ProofContractAuditor" or audit.get("contract_status") != "PASS"
             or audit.get("artifact_identity", {}).get("proof_ref") != basis["proof_ref"]
             or audit.get("target_identity", {}).get("target_contract_id") != target_contract_id
@@ -540,38 +434,21 @@ def _validate_verifier_bindings(
                 or kernel.get("auditor_digest") != basis["auditor_digest"]):
             raise ProofBindingError("current Kernel did not confirm the inherited coverage", code=IDENTITY_MISMATCH)
     elif "auditor_digest" in kernel and kernel["auditor_digest"] != digest(auditor):
-        raise ProofBindingError(
-            "Kernel used a different Auditor report", code=IDENTITY_MISMATCH
-        )
+        raise ProofBindingError("Kernel used a different Auditor report", code=IDENTITY_MISMATCH)
     target_identity = auditor.get("target_identity")
     artifact_identity = auditor.get("artifact_identity")
     if not isinstance(target_identity, dict) or not isinstance(artifact_identity, dict):
-        raise ProofBindingError(
-            "Auditor report binding metadata is missing",
-            code=MALFORMED_AUTHORITY_ARTIFACT,
-        )
-    for field, observed, expected in (
-        ("Auditor target proof_id", target_identity.get("proof_id"), proof_id),
-        (
-            "Auditor target_contract_id",
-            target_identity.get("target_contract_id"),
-            target_contract_id,
-        ),
-        ("Auditor artifact proof_id", artifact_identity.get("proof_id"), proof_id),
-        ("Auditor artifact proof_ref", artifact_identity.get("proof_ref"), proof_ref),
-        ("Kernel proof_id", kernel.get("proof_id"), proof_id),
-        ("Kernel proof_ref", kernel.get("proof_ref"), proof_ref),
-        (
-            "Kernel target_contract_id",
-            kernel.get("target_contract_id"),
-            target_contract_id,
-        ),
+        raise ProofBindingError("Auditor report binding metadata is missing")
+    expected = {"proof_id": proof_id, "proof_ref": proof_ref, "target_contract_id": target_contract_id}
+    for label, report, fields in (
+        ("Auditor target", target_identity, ("proof_id", "target_contract_id")),
+        ("Auditor artifact", artifact_identity, ("proof_id", "proof_ref")),
+        ("Kernel", kernel, expected),
     ):
-        if str(observed or "") != str(expected or ""):
-            raise ProofBindingError(
-                f"{field} is inconsistent",
-                code=(REF_MISMATCH if field.endswith("ref") else IDENTITY_MISMATCH),
-            )
+        for key in fields:
+            if str(report.get(key) or "") != str(expected[key] or ""):
+                name = "Auditor" if label == "Auditor target" and key == "target_contract_id" else label
+                raise ProofBindingError(f"{name} {key} is inconsistent", code=_binding_mismatch_code(key))
 
 
 def _binding_mismatch_code(field: str) -> str:
@@ -581,14 +458,8 @@ def _binding_mismatch_code(field: str) -> str:
 def _resolve_json_pointer(root: Path, reference: str) -> Any:
     artifact_ref, separator, pointer = str(reference or "").partition("#")
     if not separator or not pointer.startswith("/"):
-        raise ProofBindingError(
-            "blocker_ref must include a JSON pointer",
-            code=REF_MISMATCH,
-        )
-    value: Any = _read_object(
-        _resolve_relative_path(root, artifact_ref, "blocker_ref"),
-        "canonical blocker artifact",
-    )
+        raise ProofBindingError("blocker_ref must include a JSON pointer", code=REF_MISMATCH)
+    value: Any = read_bound_artifact(root, artifact_ref, "blocker_ref", "canonical blocker artifact")
     for raw_token in pointer[1:].split("/"):
         token = raw_token.replace("~1", "/").replace("~0", "~")
         if isinstance(value, dict) and token in value:
@@ -596,10 +467,7 @@ def _resolve_json_pointer(root: Path, reference: str) -> Any:
         elif isinstance(value, list) and token.isdigit() and int(token) < len(value):
             value = value[int(token)]
         else:
-            raise ProofBindingError(
-                "blocker_ref JSON pointer does not resolve",
-                code=REF_MISMATCH,
-            )
+            raise ProofBindingError("blocker_ref JSON pointer does not resolve", code=REF_MISMATCH)
     return value
 
 
@@ -608,43 +476,24 @@ def _resolve_relative_path(root: Path, reference: str, field: str) -> Path:
     value = str(reference or "").strip()
     path = Path(value)
     if not value or path.is_absolute() or ".." in path.parts:
-        raise ProofBindingError(
-            f"{field} must be a non-empty relative path",
-            code=REF_MISMATCH,
-        )
+        raise ProofBindingError(f"{field} must be a non-empty relative path", code=REF_MISMATCH)
     lexical = root_path / path
     if path_has_symlink_component(root_path, lexical):
-        raise ProofBindingError(
-            f"{field} must not contain a symlink",
-            code=REF_MISMATCH,
-        )
+        raise ProofBindingError(f"{field} must not contain a symlink", code=REF_MISMATCH)
     resolved = lexical.resolve()
     try:
         resolved.relative_to(root_path)
     except ValueError as exc:
-        raise ProofBindingError(
-            f"{field} escapes the run root",
-            code=REF_MISMATCH,
-        ) from exc
+        raise ProofBindingError(f"{field} escapes the run root", code=REF_MISMATCH) from exc
     return resolved
 
 
 def _read_object(path: Path, label: str) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise ProofBindingError(
-            f"unable to read {label}: {path}",
-            code=MISSING_AUTHORITY_ARTIFACT,
-        ) from exc
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise ProofBindingError(
-            f"unable to read {label}: {path}",
-            code=MALFORMED_AUTHORITY_ARTIFACT,
-        ) from exc
+        code = MISSING_AUTHORITY_ARTIFACT if isinstance(exc, FileNotFoundError) else MALFORMED_AUTHORITY_ARTIFACT
+        raise ProofBindingError(f"unable to read {label}: {path}", code=code) from exc
     if not isinstance(value, dict):
-        raise ProofBindingError(
-            f"{label} must be a JSON object: {path}",
-            code=MALFORMED_AUTHORITY_ARTIFACT,
-        )
+        raise ProofBindingError(f"{label} must be a JSON object: {path}")
     return value

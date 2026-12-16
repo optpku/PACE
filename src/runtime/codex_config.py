@@ -151,6 +151,4 @@ def retry_codex_args(*, base_url="") -> list[str]:
             f"model_providers.{provider}.stream_max_retries": "20",
         }
     )
-    return [
-        item for key, value in settings.items() for item in ("-c", f"{key}={value}")
-    ]
+    return [item for key, value in settings.items() for item in ("-c", f"{key}={value}")]

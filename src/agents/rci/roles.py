@@ -1,9 +1,6 @@
 """Prompt and input bindings for the six RCI roles."""
 
 from dataclasses import dataclass
-from pathlib import Path
-
-from pace.artifacts.workspace import work_ref
 
 PROMPT_ROOT = "resources/prompts/rci"
 SKILL_ROOT = "resources/skills/rci-investigation/references"
@@ -18,12 +15,7 @@ PHASE_ACTIONS = {
         "PROBE_REFUTATION",
         "HANDOFF",
     ),
-    "MECHANISM_EXPLORER": (
-        "PROPOSE_MECHANISM",
-        "CONSULT_CONJECTURE",
-        "CLAIM_RESOLVED",
-        "HANDOFF",
-    ),
+    "MECHANISM_EXPLORER": ("PROPOSE_MECHANISM", "CONSULT_CONJECTURE", "CLAIM_RESOLVED", "HANDOFF",),
     "CANDIDATE_CRITIC": ("ACCEPT", "REPAIR", "REJECT", "REUSE"),
 }
 
@@ -49,9 +41,7 @@ class RciRoleBinding:
 
 
 def _binding(phase, skills, required, extra=()) -> RciRoleBinding:
-    return RciRoleBinding(
-        phase, tuple(f"{SKILL_ROOT}/{name}.md" for name in skills), required, extra
-    )
+    return RciRoleBinding(phase, tuple(f"{SKILL_ROOT}/{name}.md" for name in skills), required, extra)
 
 
 ROLE_BINDINGS = {
@@ -88,23 +78,7 @@ ROLE_BINDINGS = {
             (*ANCHOR_INPUTS, "CANDIDATE", "MECHANISM"),
             ("PREVIOUS_MECHANISM", "RELATED_MECHANISM", "EVIDENCE", "SOURCE"),
         ),
-        _binding(
-            "BLIND_PROVER_PROBE",
-            ("raw_seed/attack_surface_failure_tests",),
-            ("PROBE_TASK",),
-        ),
-        _binding(
-            "REFUTE_PROVER_PROBE",
-            ("critic/raw_seed/attack_counterexamples",),
-            ("PROBE_TASK",),
-        ),
+        _binding("BLIND_PROVER_PROBE", ("raw_seed/attack_surface_failure_tests",), ("PROBE_TASK",)),
+        _binding("REFUTE_PROVER_PROBE", ("critic/raw_seed/attack_counterexamples",), ("PROBE_TASK",)),
     )
 }
-
-
-def resolve_skill_refs(workdir: Path, refs: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(work_ref(workdir, ref) for ref in dict.fromkeys(refs))
-
-
-def role_binding(phase: str) -> RciRoleBinding:
-    return ROLE_BINDINGS[phase]

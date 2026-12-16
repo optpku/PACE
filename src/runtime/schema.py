@@ -58,23 +58,9 @@ BOOLEAN = {"type": "boolean"}
 INTEGER = {"type": "integer"}
 
 
-def open_object(
-    properties: dict[str, dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Schema for an extensible model-owned JSON object.
-
-    ``properties`` are optional documentation/validation hints.  They are
-    deliberately never required and unknown fields remain valid.  This is the
-    representation to use for mathematical evidence and search context whose
-    shape is owned by the model rather than by the Host.
-    """
-
-    return {
-        "type": "object",
-        "properties": dict(properties or {}),
-        "required": [],
-        "additionalProperties": True,
-    }
+def open_object(properties: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Allow arbitrary evidence fields while validating any documented properties."""
+    return {"type": "object", "properties": dict(properties or {}), "required": [], "additionalProperties": True}
 
 
 def preflight_output_schema(schema: Any) -> SchemaPreflightResult:
@@ -82,298 +68,131 @@ def preflight_output_schema(schema: Any) -> SchemaPreflightResult:
 
     diagnostics: list[dict[str, Any]] = []
     try:
-        json.dumps(
-            schema,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        )
+        json.dumps(schema, sort_keys=True, allow_nan=False)
     except (TypeError, ValueError) as exc:
-        diagnostics.append(
-            _schema_error(
-                "/",
-                type(exc).__name__,
-                "stably JSON-serializable schema",
-            )
-        )
-    if not isinstance(schema, dict):
-        diagnostics.append(_schema_error("/", schema, "schema object"))
-    else:
-        _preflight_node(schema, pointer="", diagnostics=diagnostics)
-    return SchemaPreflightResult(
-        ok=not diagnostics,
-        diagnostics=tuple(diagnostics),
-    )
+        diagnostics.append(_schema_error("/", type(exc).__name__, "stably JSON-serializable schema"))
+    _preflight_node(schema, "", diagnostics)
+    return SchemaPreflightResult(ok=not diagnostics, diagnostics=tuple(diagnostics))
+
+
+_TYPES = {
+    "string": str, "integer": int, "number": (int, float), "boolean": bool,
+    "null": type(None), "object": dict, "array": list,
+}
+
+
+def _matches_type(value: Any, expected: str) -> bool:
+    # JSON booleans are distinct from numbers even though bool subclasses int.
+    if expected in ("integer", "number") and isinstance(value, bool):
+        return False
+    return isinstance(value, _TYPES.get(expected, ()))
 
 
 def validate_json_instance(
-    value: Any,
-    schema: dict[str, Any],
-    *,
-    pointer: str = "",
+    value: Any, schema: dict[str, Any], *, pointer: str = "",
 ) -> list[dict[str, Any]]:
     """Validate the JSON-Schema subset used by model-owned contracts."""
-
-    errors: list[dict[str, Any]] = []
+    errors = []
     expected = schema.get("type")
     if expected and not _matches_type(value, str(expected)):
-        return [_schema_error(pointer or "/", value, f"type={expected}")]
+        return [_schema_error(pointer, value, f"type={expected}")]
     if "enum" in schema and value not in schema["enum"]:
-        errors.append(_schema_error(pointer or "/", value, f"enum={schema['enum']}"))
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        minimum = schema.get("minimum")
-        maximum = schema.get("maximum")
-        if (
-            isinstance(minimum, (int, float))
-            and not isinstance(minimum, bool)
-            and value < minimum
-        ):
-            errors.append(_schema_error(pointer or "/", value, f"minimum={minimum}"))
-        if (
-            isinstance(maximum, (int, float))
-            and not isinstance(maximum, bool)
-            and value > maximum
-        ):
-            errors.append(_schema_error(pointer or "/", value, f"maximum={maximum}"))
+        errors.append(_schema_error(pointer, value, f"enum={schema['enum']}"))
+
     if isinstance(value, dict):
         properties = schema.get("properties")
         if not isinstance(properties, dict):
             properties = {}
-        for key in schema.get("required") or []:
+        for key in schema.get("required") or ():
             if key not in value:
-                errors.append(
-                    _schema_error(f"{pointer}/{key}", None, "required")
-                )
-        for key, child in value.items():
-            if key not in properties and schema.get("additionalProperties") is not True:
-                errors.append(
-                    _schema_error(
-                        f"{pointer}/{key}",
-                        child,
-                        "declared semantic property",
-                    )
-                )
+                errors.append(_schema_error(f"{pointer}/{key}", None, "required"))
+        if schema.get("additionalProperties") is not True:
+            errors.extend(_schema_error(f"{pointer}/{key}", value[key], "declared semantic property")
+                          for key in value if key not in properties)
         for key, child in value.items():
             child_schema = properties.get(key)
             if isinstance(child_schema, dict):
-                errors.extend(
-                    validate_json_instance(
-                        child,
-                        child_schema,
-                        pointer=f"{pointer}/{key}",
-                    )
-                )
-    if isinstance(value, list):
-        minimum = schema.get("minItems")
-        maximum = schema.get("maxItems")
-        if isinstance(minimum, int) and len(value) < minimum:
-            errors.append(_schema_error(pointer or "/", len(value), f"minItems={minimum}"))
-        if isinstance(maximum, int) and len(value) > maximum:
-            errors.append(_schema_error(pointer or "/", len(value), f"maxItems={maximum}"))
-        item_schema = schema.get("items")
-        if isinstance(item_schema, dict):
+                errors.extend(validate_json_instance(child, child_schema, pointer=f"{pointer}/{key}"))
+    elif isinstance(value, list):
+        low, high = schema.get("minItems"), schema.get("maxItems")
+        if isinstance(low, int) and len(value) < low:
+            errors.append(_schema_error(pointer, len(value), f"minItems={low}"))
+        if isinstance(high, int) and len(value) > high:
+            errors.append(_schema_error(pointer, len(value), f"maxItems={high}"))
+        items = schema.get("items")
+        if isinstance(items, dict):
             for index, child in enumerate(value):
-                errors.extend(
-                    validate_json_instance(
-                        child,
-                        item_schema,
-                        pointer=f"{pointer}/{index}",
-                    )
-                )
+                errors.extend(validate_json_instance(child, items, pointer=f"{pointer}/{index}"))
+    elif _matches_type(value, "number"):
+        low, high = schema.get("minimum"), schema.get("maximum")
+        if _matches_type(low, "number") and value < low:
+            errors.append(_schema_error(pointer, value, f"minimum={low}"))
+        if _matches_type(high, "number") and value > high:
+            errors.append(_schema_error(pointer, value, f"maximum={high}"))
     return errors
 
 
-def _preflight_node(
-    node: dict[str, Any],
-    *,
-    pointer: str,
-    diagnostics: list[dict[str, Any]],
-) -> None:
-    node_type = node.get("type")
-    _preflight_common_keywords(node, pointer=pointer, diagnostics=diagnostics)
-    if node_type == "object":
+def _preflight_node(node: Any, pointer: str, diagnostics: list[dict[str, Any]]) -> None:
+    if not isinstance(node, dict):
+        diagnostics.append(_schema_error(pointer, node, "schema object"))
+        return
+
+    kind = node.get("type")
+    if "enum" in node:
+        enum = node["enum"]
+        if not isinstance(enum, list) or not enum:
+            diagnostics.append(_schema_error(f"{pointer}/enum", enum, "non-empty enum array"))
+        elif kind in _TYPES and kind not in ("object", "array"):
+            invalid = [item for item in enum if not _matches_type(item, kind)]
+            if invalid:
+                diagnostics.append(_schema_error(f"{pointer}/enum", invalid, f"values of type {kind}"))
+
+    for lower, upper, bound_type, allowed, description in (
+        ("minItems", "maxItems", "integer", ("array",), "non-negative integer on array"),
+        ("minimum", "maximum", "number", ("integer", "number"), "numeric bound on integer or number"),
+    ):
+        for key in (lower, upper):
+            if key not in node:
+                continue
+            value = node[key]
+            if kind not in allowed or not _matches_type(value, bound_type) or (
+                bound_type == "integer" and value < 0
+            ):
+                diagnostics.append(_schema_error(f"{pointer}/{key}", value, description))
+        low, high = node.get(lower), node.get(upper)
+        if _matches_type(low, bound_type) and _matches_type(high, bound_type) and low > high:
+            diagnostics.append(_schema_error(f"{pointer}/{lower}", low, f"not greater than {upper}={high}"))
+
+    if kind == "object":
         properties = node.get("properties")
         required = node.get("required")
         if not isinstance(properties, dict):
-            diagnostics.append(
-                _schema_error(pointer or "/", properties, "explicit object properties")
-            )
+            diagnostics.append(_schema_error(pointer, properties, "explicit object properties"))
             return
-        if not isinstance(node.get("additionalProperties"), bool):
-            diagnostics.append(
-                _schema_error(
-                    f"{pointer}/additionalProperties",
-                    node.get("additionalProperties"),
-                    "explicit boolean for object field policy",
-                )
-            )
+        policy = node.get("additionalProperties")
+        if not isinstance(policy, bool):
+            diagnostics.append(_schema_error(
+                f"{pointer}/additionalProperties", policy, "explicit boolean for object field policy",
+            ))
         if (
             not isinstance(required, list)
             or not all(isinstance(key, str) for key in required)
             or len(required) != len(set(required))
             or not set(required).issubset(properties)
         ):
-            diagnostics.append(
-                _schema_error(
-                    f"{pointer}/required",
-                    required,
-                    f"a unique subset of property names: {list(properties)}",
-                )
-            )
+            diagnostics.append(_schema_error(
+                f"{pointer}/required", required, f"a unique subset of property names: {list(properties)}",
+            ))
         for key, child in properties.items():
-            if not isinstance(child, dict):
-                diagnostics.append(
-                    _schema_error(
-                        f"{pointer}/properties/{key}",
-                        child,
-                        "schema object",
-                    )
-                )
-                continue
-            _preflight_node(
-                child,
-                pointer=f"{pointer}/properties/{key}",
-                diagnostics=diagnostics,
-            )
-        return
-    if node_type == "array":
+            _preflight_node(child, f"{pointer}/properties/{key}", diagnostics)
+    elif kind == "array":
         items = node.get("items")
-        if not isinstance(items, dict):
-            diagnostics.append(
-                _schema_error(
-                    f"{pointer}/items",
-                    items,
-                    "array item schema",
-                )
-            )
-            return
-        _preflight_node(
-            items,
-            pointer=f"{pointer}/items",
-            diagnostics=diagnostics,
-        )
-        return
-    if node_type not in {"string", "integer", "number", "boolean", "null"}:
-        diagnostics.append(
-            _schema_error(pointer or "/", node_type, "supported explicit type")
-        )
-
-
-def _preflight_common_keywords(
-    node: dict[str, Any],
-    *,
-    pointer: str,
-    diagnostics: list[dict[str, Any]],
-) -> None:
-    node_type = node.get("type")
-    if "enum" in node:
-        enum = node.get("enum")
-        if not isinstance(enum, list) or not enum:
-            diagnostics.append(
-                _schema_error(
-                    f"{pointer}/enum",
-                    enum,
-                    "non-empty enum array",
-                )
-            )
-        elif node_type in {"string", "integer", "number", "boolean", "null"}:
-            invalid = [
-                value for value in enum if not _matches_type(value, str(node_type))
-            ]
-            if invalid:
-                diagnostics.append(
-                    _schema_error(
-                        f"{pointer}/enum",
-                        invalid,
-                        f"values of type {node_type}",
-                    )
-                )
-
-    for key in ("minItems", "maxItems"):
-        if key not in node:
-            continue
-        value = node.get(key)
-        if (
-            node_type != "array"
-            or not isinstance(value, int)
-            or isinstance(value, bool)
-            or value < 0
-        ):
-            diagnostics.append(
-                _schema_error(
-                    f"{pointer}/{key}",
-                    value,
-                    "non-negative integer on array",
-                )
-            )
-    minimum_items = node.get("minItems")
-    maximum_items = node.get("maxItems")
-    if (
-        isinstance(minimum_items, int)
-        and not isinstance(minimum_items, bool)
-        and isinstance(maximum_items, int)
-        and not isinstance(maximum_items, bool)
-        and minimum_items > maximum_items
-    ):
-        diagnostics.append(
-            _schema_error(
-                f"{pointer}/minItems",
-                minimum_items,
-                f"not greater than maxItems={maximum_items}",
-            )
-        )
-
-    for key in ("minimum", "maximum"):
-        if key not in node:
-            continue
-        value = node.get(key)
-        if (
-            node_type not in {"integer", "number"}
-            or not isinstance(value, (int, float))
-            or isinstance(value, bool)
-        ):
-            diagnostics.append(
-                _schema_error(
-                    f"{pointer}/{key}",
-                    value,
-                    "numeric bound on integer or number",
-                )
-            )
-    minimum = node.get("minimum")
-    maximum = node.get("maximum")
-    if (
-        isinstance(minimum, (int, float))
-        and not isinstance(minimum, bool)
-        and isinstance(maximum, (int, float))
-        and not isinstance(maximum, bool)
-        and minimum > maximum
-    ):
-        diagnostics.append(
-            _schema_error(
-                f"{pointer}/minimum",
-                minimum,
-                f"not greater than maximum={maximum}",
-            )
-        )
-
-
-def _matches_type(value: Any, expected: str) -> bool:
-    if expected == "object":
-        return isinstance(value, dict)
-    if expected == "array":
-        return isinstance(value, list)
-    if expected == "string":
-        return isinstance(value, str)
-    if expected == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
-    if expected == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
-    if expected == "boolean":
-        return isinstance(value, bool)
-    if expected == "null":
-        return value is None
-    return False
+        if isinstance(items, dict):
+            _preflight_node(items, f"{pointer}/items", diagnostics)
+        else:
+            diagnostics.append(_schema_error(f"{pointer}/items", items, "array item schema"))
+    elif kind not in _TYPES:
+        diagnostics.append(_schema_error(pointer, kind, "supported explicit type"))
 
 
 def _schema_error(pointer: str, observed: Any, expected: str) -> dict[str, Any]:

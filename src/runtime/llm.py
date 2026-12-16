@@ -14,17 +14,13 @@ from collections.abc import Iterable
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Protocol, TextIO, Union
+from typing import Any, Union
 
-from pace.artifacts.calls import (
-    attempt_directory,
-    call_directory,
-    finish_call,
-)
+from pace.artifacts.calls import attempt_directory, finish_call
 from pace.artifacts.events import (
     append_event,
-    initialize_events,
     read_events,
+    recent_calls,
     record_transport_attempt_finished,
     record_transport_attempt_started,
     write_call_summary,
@@ -35,13 +31,9 @@ from pace.artifacts.workspace import (
     _write_text_atomic,
     work_ref,
 )
-from pace.runtime.codex_config import (
-    isolated_codex_args,
-    isolated_codex_environment,
-    retry_codex_args,
-)
+from pace.runtime.codex_config import isolated_codex_args, isolated_codex_environment, retry_codex_args
 from pace.runtime.json_values import decode_structured_fields, load_model_json, unwrap_json_response
-from pace.runtime.processes import run_owned_process
+from pace.runtime.processes import run_owned_process as _run_cli_process
 from pace.runtime.landlock_exec import SETUP_FAILED as ROLE_SANDBOX_SETUP_FAILED
 from pace.runtime.role_isolation import BLIND_PROBE_ROLES, ISOLATED_ROLES, RoleView, readable_role_ref
 from pace.runtime.schema import validate_json_instance
@@ -71,6 +63,8 @@ class TransportSuccess:
     artifact_dir: Path
     warnings: tuple[dict[str, Any], ...] = ()
     authority_evidence: dict[str, Any] = field(default_factory=dict)
+    # In-process only. A saved response must pass transport checks again on resume.
+    validated_json: tuple[str, dict, Any] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -145,40 +139,27 @@ class CodexEventTimeline:
 
 
 class CodexCallError(RuntimeError):
-    def __init__(
-        self,
-        *,
-        call_name: str,
-        exit_code: int | None,
-        workdir: Path,
-        calls_dir: Path,
-        stdout_path: Path | None = None,
-        stderr_path: Path | None = None,
-        transient_classification: str = "unknown",
-        error_code: str = "",
-        retryable: bool = False,
-        invocation_id: str = "",
-        message: str = "",
-        stage: str = "",
-        attempt_count: int = 0,
-    ) -> None:
-        self.call_name = call_name
-        self.exit_code = exit_code
+    def __init__(self, result: TransportFailure, *, workdir: Path, stage: str = "") -> None:
+        self.call_name = result.call_name
+        self.exit_code = result.exit_code
         self.workdir = workdir
-        self.calls_dir = calls_dir
-        self.stdout_path = stdout_path
-        self.stderr_path = stderr_path
-        self.transient_classification = transient_classification
-        self.error_code = error_code
-        self.retryable = bool(retryable)
-        self.invocation_id = invocation_id
-        detail = message or f"codex call {call_name!r} failed"
-        self.detail = detail
-        self.stage = stage or call_name
-        self.attempt_count = attempt_count
+        self.calls_dir = result.artifact_dir
+        self.stdout_path = self.calls_dir / "stdout.jsonl" if result.attempt_count else None
+        self.stderr_path = self.calls_dir / "stderr.txt" if result.attempt_count else None
+        self.transient_classification = result.retry_class
+        self.error_code = result.error_code
+        self.retryable = bool(result.retryable)
+        self.invocation_id = result.invocation_id
+        self.stage = stage or result.call_name
+        self.attempt_count = result.attempt_count
+        if result.diagnostics:
+            first = result.diagnostics[0]
+            self.detail = first.get("message") or json.dumps(first, ensure_ascii=False)
+        else:
+            self.detail = result.error_code or f"codex call {self.call_name!r} failed"
         super().__init__(
-            f"{detail}; call_name={call_name}; exit_code={exit_code}; "
-            f"transient_classification={transient_classification}; calls_dir={calls_dir}"
+            f"{self.detail}; call_name={self.call_name}; exit_code={self.exit_code}; "
+            f"transient_classification={self.transient_classification}; calls_dir={self.calls_dir}"
         )
 
     def to_json(self) -> dict[str, str | int | None]:
@@ -199,54 +180,6 @@ class CodexCallError(RuntimeError):
             "attempt_count": self.attempt_count,
         }
 
-    @classmethod
-    def from_result(cls, result: TransportFailure, *, workdir: Path, stage=""):
-        return cls(
-            call_name=result.call_name,
-            exit_code=result.exit_code,
-            workdir=workdir,
-            calls_dir=result.artifact_dir,
-            stdout_path=result.artifact_dir / "stdout.jsonl"
-            if result.attempt_count
-            else None,
-            stderr_path=result.artifact_dir / "stderr.txt"
-            if result.attempt_count
-            else None,
-            transient_classification=result.retry_class,
-            error_code=result.error_code,
-            retryable=result.retryable,
-            invocation_id=result.invocation_id,
-            message=result.diagnostics[0].get("message")
-            or json.dumps(result.diagnostics[0], ensure_ascii=False)
-            if result.diagnostics
-            else result.error_code,
-            stage=stage,
-            attempt_count=result.attempt_count,
-        )
-
-
-class LLM(Protocol):
-    profile: bool
-
-    def complete_unstructured_result(
-        self,
-        prompt: str,
-        *,
-        workdir: Path,
-        call_name: str,
-        ledger_context: dict[str, Any],
-    ) -> TransportResult: ...
-
-    def complete_structured_result(
-        self,
-        prompt: str,
-        *,
-        workdir: Path,
-        call_name: str,
-        output_schema: dict[str, Any],
-        ledger_context: dict[str, Any],
-    ) -> TransportResult: ...
-
 
 @dataclass
 class CodexLLM:
@@ -257,7 +190,6 @@ class CodexLLM:
     timeout_seconds: int | None = None
     max_retries: int = MAX_TRANSPORT_RETRIES
     responses_base_url: str = field(default="", kw_only=True)
-    profile: bool = field(default=False, kw_only=True)
 
     def complete_unstructured_result(
         self,
@@ -267,43 +199,17 @@ class CodexLLM:
         call_name: str,
         ledger_context: dict[str, Any],
     ) -> TransportResult:
-        root = Path(workdir)
-        initialize_events(root)
-        call_id = str(
-            ledger_context.get("call_id") or "SC-UNSTRUCTURED-" + uuid.uuid4().hex
-        )
-        role = str(ledger_context.get("role") or "unstructured_model_call")
-        stage = str(ledger_context.get("stage") or call_name)
-        context = dict(ledger_context)
-        context.update({"call_id": call_id, "role": role, "stage": stage})
-        return self._complete_transport(
-            prompt,
-            workdir=root,
-            call_name=call_name,
-            output_schema=None,
-            ledger_context=context,
+        return self.complete_structured_result(
+            prompt, workdir=Path(workdir), call_name=call_name, output_schema=None,
+            ledger_context={
+                **ledger_context,
+                "call_id": str(ledger_context.get("call_id") or "SC-UNSTRUCTURED-" + uuid.uuid4().hex),
+                "role": str(ledger_context.get("role") or "unstructured_model_call"),
+                "stage": str(ledger_context.get("stage") or call_name),
+            },
         )
 
     def complete_structured_result(
-        self,
-        prompt: str,
-        *,
-        workdir: Path,
-        call_name: str,
-        output_schema: dict[str, Any],
-        ledger_context: dict[str, Any],
-    ) -> TransportResult:
-        # Output shape is a prompt protocol, checked locally after completion.
-        # Do not require provider support for JSON-schema response formats.
-        return self._complete_transport(
-            prompt,
-            workdir=workdir,
-            call_name=call_name,
-            output_schema=output_schema,
-            ledger_context=ledger_context,
-        )
-
-    def _complete_transport(
         self,
         prompt: str,
         *,
@@ -365,14 +271,8 @@ class CodexLLM:
             and not (result.error_code == CALL_BUDGET_EXHAUSTED and result.timed_out
                      and ledger_context.get("call_budget_seconds") is not None)
         ):
-            record_model_failure(
-                workdir,
-                CodexCallError.from_result(
-                    result,
-                    workdir=workdir,
-                    stage=str(ledger_context.get("stage") or call_name),
-                ),
-            )
+            stage = str(ledger_context.get("stage") or call_name)
+            record_model_failure(workdir, CodexCallError(result, workdir=workdir, stage=stage))
         return result
 
     def _complete_transport_owned(
@@ -390,7 +290,7 @@ class CodexLLM:
         isolated_role = role.upper() in ISOLATED_ROLES
         stage = str(ledger_context.get("stage") or call_name)
         record_ref = str(ledger_context["call_ref"])
-        invocation_dir = call_directory(resolved, record_ref)
+        invocation_dir = (resolved / record_ref).parent
         record = json.loads((resolved / record_ref).read_text(encoding="utf-8"))
         from pace.runtime.agent_environment import (
             DIRECTOR_ROLE,
@@ -402,7 +302,7 @@ class CodexLLM:
 
         agent_home = Path(record["agent_home"]) if record["agent_home"] else None
         director = agent_home is not None and role.upper() == DIRECTOR_ROLE
-        recovering_director = director and agent_home is not None and recover_director_session(resolved, agent_home)
+        recovering_director = director and recover_director_session(resolved, agent_home)
         input_refs = tuple(ledger_context.get("input_refs", ()))
         archive_refs = tuple(ledger_context.get("archive_refs", ()))
         if isolated_role:
@@ -443,9 +343,7 @@ class CodexLLM:
         from pace.reporting.diagnostics import execution_capabilities
 
         capabilities = execution_capabilities()
-        _write_json_atomic(
-            resolved / work_ref(resolved, "state/environment.json"), capabilities
-        )
+        _write_json_atomic(resolved / work_ref(resolved, "state/environment.json"), capabilities)
         instruction += (
             "\nLocal execution capabilities (do not assume optional tools):\n"
             + json.dumps(capabilities)
@@ -471,10 +369,7 @@ class CodexLLM:
                     s["function"]["name"] for s in research_specs
                 ) + "." + guidance + "\n"
         director_context = tuple(
-            ref for ref in (
-                "memory/README.md",
-                work_ref(resolved, "state/director_state.json"),
-            )
+            ref for ref in ("memory/README.md", work_ref(resolved, "state/director_state.json"),)
             if director and (resolved / ref).is_file()
         )
         _write_text_atomic(invocation_dir / "instruction.md", instruction)
@@ -483,10 +378,7 @@ class CodexLLM:
         # The launching shell's last-command marker is not child configuration.
         # Exclude it from Codex's nested shell snapshot, including Unicode paths.
         environment.pop("_", None)
-        from pace.runtime.input_protection import (
-            InputModifiedError,
-            protected_inputs,
-        )
+        from pace.runtime.input_protection import InputModifiedError, protected_inputs
 
         protection = protected_inputs(
             resolved,
@@ -530,45 +422,24 @@ class CodexLLM:
             cmd.extend(retry_codex_args(base_url=self.responses_base_url))
             # Codex enables search by default, including in full-access mode.
             # Pin both states instead of relying on the absence of --search.
-            cmd.extend(
-                [
-                    "-c",
-                    'web_search="live"' if self.web_search else 'web_search="disabled"',
-                ]
+            search = "live" if self.web_search else "disabled"
+            reasoning = (
+                "model_supports_reasoning_summaries=false" if self.reasoning_effort == "none"
+                else f"model_reasoning_effort={json.dumps(self.reasoning_effort)}"
             )
-            if self.reasoning_effort == "none":
-                cmd.extend(["-c", "model_supports_reasoning_summaries=false"])
-            else:
-                cmd.extend(
-                    [
-                        "-c",
-                        f"model_reasoning_effort={json.dumps(self.reasoning_effort)}",
-                    ]
-                )
-            cmd.extend(
-                [
-                    "--json",
-                    "-m",
-                    self.model,
-                    "--dangerously-bypass-approvals-and-sandbox",
-                    "-o",
-                    str(response_file),
-                ]
-            )
+            cmd.extend([
+                "-c", f'web_search="{search}"', "-c", reasoning,
+                "--json", "-m", self.model, "--dangerously-bypass-approvals-and-sandbox",
+                "-o", str(response_file),
+            ])
             if agent_home is None or isolated_role:
                 cmd.append("--ephemeral")
             if not thread_id:
                 cmd.extend(["--skip-git-repo-check", "-C", str(resolved)])
             cmd.append("-")
+            event_fields = dict(call_id=call_id, role=role, stage=stage, attempt_index=attempt)
             record_transport_attempt_started(
-                resolved,
-                call_id=call_id,
-                call_name=call_name,
-                role=role,
-                stage=stage,
-                invocation_id=invocation_id,
-                attempt_index=attempt,
-                artifact_dir=attempt_dir,
+                resolved, **event_fields, call_name=call_name, invocation_id=invocation_id, artifact_dir=attempt_dir,
             )
             attempt_resources = ExitStack()
             budget_limited = False
@@ -609,16 +480,12 @@ class CodexLLM:
                     try:
                         # Codex refuses to install its shell helpers when its
                         # configuration home is inside the system temp directory.
-                        config_root = Path(
-                            environment.get("CODEX_HOME") or Path.home() / ".codex"
-                        )
+                        config_root = Path(environment.get("CODEX_HOME") or Path.home() / ".codex")
                         config_root.mkdir(parents=True, exist_ok=True)
                         home_context = (
                             nullcontext(agent_home)
                             if agent_home and not isolated_role
-                            else tempfile.TemporaryDirectory(
-                                prefix="pace-call-", dir=config_root
-                            )
+                            else tempfile.TemporaryDirectory(prefix="pace-call-", dir=config_root)
                         )
                         with home_context as config_home:
                             config_home = Path(config_home)
@@ -645,7 +512,7 @@ class CodexLLM:
                                     stdout=stdout,
                                     stderr=stderr,
                                     timeout=remaining if budget_limited else timeout,
-                                    **({"workdir": resolved} if view else {}),
+                                    workdir=resolved,
                                 )
                     except (KeyboardInterrupt, SystemExit):
                         was_cancelled = True
@@ -677,16 +544,10 @@ class CodexLLM:
                                     "TRANSPORT_TIMING",
                                     name=f"transport.{role}",
                                     elapsed_seconds=time.monotonic() - started,
-                                    metadata={
-                                        "call_id": call_id,
-                                        "attempt_index": attempt,
-                                    },
+                                    metadata={"call_id": call_id, "attempt_index": attempt},
                                 )
                             except Exception:
-                                logger.warning(
-                                    "Could not persist transport timing",
-                                    exc_info=True,
-                                )
+                                logger.warning("Could not persist transport timing", exc_info=True)
                 if view:
                     if process.returncode == ROLE_SANDBOX_SETUP_FAILED:
                         raise PermissionError(stderr_path.read_text(encoding="utf-8").strip())
@@ -728,36 +589,23 @@ class CodexLLM:
                 missing = isinstance(exc, FileNotFoundError)
                 timed_out = isinstance(exc, subprocess.TimeoutExpired)
                 modified = isinstance(exc, InputModifiedError)
-                environment_error = isinstance(exc, PermissionError) or getattr(
-                    exc, "errno", None
-                ) in {
-                    errno.ENOSPC,
-                    errno.EROFS,
-                }
-                result: TransportResult = TransportFailure(
+                configuration_error = (
+                    missing or modified or isinstance(exc, PermissionError)
+                    or getattr(exc, "errno", None) in (errno.ENOSPC, errno.EROFS)
+                )
+                if timed_out:
+                    # Return partial artifacts to the owner instead of restarting the task.
+                    error_code = CALL_BUDGET_EXHAUSTED if budget_limited else "timeout"
+                    retry_class = RETRY_NON_TRANSIENT
+                else:
+                    error_code = "input_modified" if modified else "cli_not_found" if missing else "process_io_error"
+                    retry_class = RETRY_CONFIGURATION if configuration_error else RETRY_TRANSIENT
+                result = TransportFailure(
                     invocation_id=invocation_id,
                     call_name=call_name,
-                    error_code="input_modified"
-                    if modified
-                    else "cli_not_found"
-                    if missing
-                    else CALL_BUDGET_EXHAUSTED
-                    if timed_out and budget_limited
-                    else "timeout"
-                    if timed_out
-                    else "process_io_error",
-                    # An exhausted call returns to its owner with partial
-                    # artifacts; it must not silently restart the whole task.
-                    retry_class=(
-                        RETRY_CONFIGURATION
-                        if missing or modified or environment_error
-                        else RETRY_NON_TRANSIENT
-                        if timed_out
-                        else RETRY_TRANSIENT
-                    ),
-                    retryable=not (
-                        missing or timed_out or modified or environment_error
-                    ),
+                    error_code=error_code,
+                    retry_class=retry_class,
+                    retryable=retry_class == RETRY_TRANSIENT,
                     exit_code=None,
                     terminal_event_type="process.not_started"
                     if missing
@@ -769,70 +617,34 @@ class CodexLLM:
                 )
             finally:
                 attempt_resources.close()
-            warnings = []
             if stderr_path.is_file():
-                for line in stderr_path.read_text(
-                    encoding="utf-8", errors="replace"
-                ).splitlines():
-                    if any(
-                        word in line.lower()
-                        for word in (
-                            "stream disconnected",
-                            "retrying sampling",
-                            "model catalog",
-                            "refresh available models",
-                            "highload",
-                        )
-                    ):
-                        warnings.append(
-                            {
-                                "warning_class": (
-                                    "PROVIDER_CATALOG"
-                                    if any(
-                                        word in line.lower()
-                                        for word in (
-                                            "model catalog",
-                                            "refresh available models",
-                                        )
-                                    )
-                                    else "CAPACITY"
-                                    if "highload" in line.lower()
-                                    else "STREAM_RECOVERY"
-                                ),
-                                "source": "stderr",
-                                "message": line,
-                                "recovered": isinstance(result, TransportSuccess),
-                            }
-                        )
-            if warnings:
-                result = replace(
-                    result, warnings=_merge_stream_warnings(result.warnings, warnings)
-                )
+                warnings = []
+                for line in stderr_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    lower = line.lower()
+                    if "model catalog" in lower or "refresh available models" in lower:
+                        category = "PROVIDER_CATALOG"
+                    elif "highload" in lower:
+                        category = "CAPACITY"
+                    elif "stream disconnected" in lower or "retrying sampling" in lower:
+                        category = "STREAM_RECOVERY"
+                    else:
+                        continue
+                    warnings.append({
+                        "warning_class": category, "source": "stderr", "message": line,
+                        "recovered": isinstance(result, TransportSuccess),
+                    })
+                if warnings:
+                    result = replace(result, warnings=_merge_stream_warnings(result.warnings, warnings))
             _write_transport_result(
-                attempt_dir,
-                result,
-                model=self.model,
-                reasoning_effort=self.reasoning_effort,
+                attempt_dir, result, model=self.model, reasoning_effort=self.reasoning_effort,
+                effective_retry_policy={
+                    "request_max_retries": 8, "stream_max_retries": 20,
+                    "outer_max_retries": effective_max_retries, "web_search": self.web_search,
+                },
             )
-            policy_path = attempt_dir / "transport_result.json"
-            policy_result = json.loads(policy_path.read_text(encoding="utf-8"))
-            policy_result["effective_retry_policy"] = {
-                "request_max_retries": 8,
-                "stream_max_retries": 20,
-                "outer_max_retries": effective_max_retries,
-                "web_search": self.web_search,
-            }
-            _write_json_atomic(policy_path, policy_result)
-            record_transport_attempt_finished(
-                resolved,
-                result,
-                call_id=call_id,
-                role=role,
-                stage=stage,
-                attempt_index=attempt,
-            )
+            record_transport_attempt_finished(resolved, result, **event_fields)
             restart_director = False
-            if director and agent_home is not None and isinstance(result, TransportFailure) and result.error_code == "context_overflow":
+            if director and isinstance(result, TransportFailure) and result.error_code == "context_overflow":
                 archive_director_session(agent_home)
                 restart_director = (
                     bool(thread_id)
@@ -847,25 +659,18 @@ class CodexLLM:
                 )
             ):
                 archived = []
-                for raw in (() if isolated_role else ledger_context.get("output_refs", ())):
-                    path = (resolved / raw).resolve()
-                    if path.is_relative_to(resolved) and path.is_file():
-                        destination = (
-                            attempt_dir / "partial_outputs" / path.relative_to(resolved)
-                        )
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        path.replace(destination)
-                        archived.append(str(destination.relative_to(resolved)))
-                for raw in (() if isolated_role else ledger_context.get("output_dirs", ())):
-                    path = (resolved / raw).resolve()
-                    if path.is_relative_to(resolved) and path.is_dir():
-                        destination = (
-                            attempt_dir / "partial_outputs" / path.relative_to(resolved)
-                        )
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        path.replace(destination)
-                        path.mkdir(parents=True, exist_ok=True)
-                        archived.append(str(destination.relative_to(resolved)))
+                if not isolated_role:
+                    for key, matches in (("output_refs", Path.is_file), ("output_dirs", Path.is_dir)):
+                        for raw in ledger_context.get(key, ()):
+                            path = (resolved / raw).resolve()
+                            if not path.is_relative_to(resolved) or not matches(path):
+                                continue
+                            destination = attempt_dir / "partial_outputs" / path.relative_to(resolved)
+                            destination.parent.mkdir(parents=True, exist_ok=True)
+                            path.replace(destination)
+                            if key == "output_dirs":
+                                path.mkdir(parents=True, exist_ok=True)
+                            archived.append(str(destination.relative_to(resolved)))
                 if archived and "PROBE" not in role.upper():
                     instruction += (
                         "\nPartial, unverified drafts from the preceding attempt:\n"
@@ -882,26 +687,15 @@ class CodexLLM:
             return result
 
 
-def recover_pending_completion(
-    root, *, prompt, call_name, role, input_refs, metadata, output_schema
-):
+def recover_pending_completion(root, *, prompt, call_name, role, input_refs, metadata, output_schema):
     """Reuse a completed Codex response when its Host died before semantic acceptance."""
     from pace.artifacts.workspace import path_has_symlink_component, stage_ref
     from pace.runtime.input_protection import read_protected_snapshot
 
     root = Path(root).resolve()
     meta = metadata or {}
-    owner = meta.get("stage_ref") or stage_ref(
-        int(meta.get("round_index", 0) or 0), workdir=root
-    )
-    events = read_events(root)
-    for event in reversed(events):
-        if (
-            event["event_kind"] != "SEMANTIC_CALL_STARTED"
-            or event.get("role") != role
-            or event.get("call_name") != call_name
-        ):
-            continue
+    owner = meta.get("stage_ref") or stage_ref(int(meta.get("round_index", 0) or 0), workdir=root)
+    for event in recent_calls(root, role, call_name):
         ref = event.get("call_ref", "")
         path = root / ref
         if (
@@ -916,12 +710,7 @@ def recover_pending_completion(
         # Only this latest invocation may resume; never bypass a later rejection.
         expected = {
             key: str(meta.get(key) or "")
-            for key in (
-                "task_id",
-                "parent_task_id",
-                "target_contract_id",
-                "parent_call_id",
-            )
+            for key in ("task_id", "parent_task_id", "target_contract_id", "parent_call_id",)
         }
         # A Host validator can be repaired while the original model receipt and
         # all its evidence stay bound. Replay it through the current validator.
@@ -969,16 +758,8 @@ def recover_pending_completion(
             return None
         if saved_validation_error and not protected.issuperset(record.get("archive_refs", ())):
             return None
-        started = next(
-            (
-                e
-                for e in reversed(events)
-                if e["event_kind"] == "TRANSPORT_ATTEMPT_STARTED"
-                and e.get("call_id") == record["call_id"]
-            ),
-            None,
-        )
-        if started is None:
+        started = _latest_attempt(read_events(root, kind="TRANSPORT_ATTEMPT_STARTED"), record["call_id"])
+        if not started:
             return None
         attempt_index = started["attempt_index"]
         attempt = directory / "attempts" / f"{attempt_index:04d}"
@@ -998,7 +779,7 @@ def recover_pending_completion(
         if response.is_file() and response.read_text().strip() != output:
             return None
         result = decide_transport_outcome(
-            completed=_RecoveredProcess(),
+            completed=None,  # The Host stopped before it observed the exit status.
             timeline=timeline,
             current_output_text=output,
             current_output_source="stdout.jsonl:agent_message",
@@ -1024,9 +805,7 @@ def recover_pending_completion(
             authority_evidence={
                 **result.authority_evidence,
                 "recovered_after_host_exit": True,
-                "original_stdout_sha256": hashlib.sha256(
-                    stdout.read_bytes()
-                ).hexdigest(),
+                "original_stdout_sha256": hashlib.sha256(stdout.read_bytes()).hexdigest(),
                 "os_exit_code_observed": False,
             },
         )
@@ -1065,6 +844,13 @@ def recover_pending_completion(
     return None
 
 
+def _latest_attempt(events: list[dict[str, Any]], call_id: str) -> dict[str, Any]:
+    for event in reversed(events):
+        if event["event_kind"] == "TRANSPORT_ATTEMPT_STARTED" and event.get("call_id") == call_id:
+            return event
+    return {}
+
+
 def _record_call_interruption(
     root: Path,
     context: dict[str, Any],
@@ -1075,19 +861,12 @@ def _record_call_interruption(
 ) -> None:
     call_id = str(context["call_id"])
     call_ref = str(context["call_ref"])
-    record = json.loads((root / call_ref).read_text(encoding="utf-8"))
+    record_path = root / call_ref
+    record = json.loads(record_path.read_text(encoding="utf-8"))
     if record["status"] != "STARTED":
         return
     rows = read_events(root)
-    started = next(
-        (
-            row
-            for row in reversed(rows)
-            if row.get("call_id") == call_id
-            and row["event_kind"] == "TRANSPORT_ATTEMPT_STARTED"
-        ),
-        {},
-    )
+    started = _latest_attempt(rows, call_id)
     invocation_id = str(started.get("invocation_id") or "")
     role, stage = record["role"], record["stage"]
     if started and not any(
@@ -1097,7 +876,7 @@ def _record_call_interruption(
         for row in rows
     ):
         index = int(started["attempt_index"])
-        directory = call_directory(root, call_ref) / "attempts" / f"{index:04d}"
+        directory = record_path.parent / "attempts" / f"{index:04d}"
         failure = TransportFailure(
             invocation_id=invocation_id,
             call_name=call_name,
@@ -1108,16 +887,11 @@ def _record_call_interruption(
             terminal_event_type="host.interrupted",
             attempt_count=index,
             diagnostics=(
-                {
-                    "stage": "host",
-                    "message": "Call interrupted; partial artifacts preserved",
-                },
+                {"stage": "host", "message": "Call interrupted; partial artifacts preserved"},
             ),
             artifact_dir=directory,
         )
-        _write_transport_result(
-            directory, failure, model=model, reasoning_effort=reasoning_effort
-        )
+        _write_transport_result(directory, failure, model=model, reasoning_effort=reasoning_effort)
         record_transport_attempt_finished(
             root, failure, call_id=call_id, role=role, stage=stage, attempt_index=index
         )
@@ -1145,31 +919,6 @@ def _record_call_interruption(
     write_call_summary(root)
 
 
-def _run_cli_process(
-    cmd: list[str],
-    *,
-    cwd: Path,
-    env: dict[str, str],
-    input: str,
-    stdout: TextIO,
-    stderr: TextIO,
-    timeout: int | None,
-    workdir: Path | None = None,
-) -> subprocess.CompletedProcess:
-    # The CLI launcher spawns the model process and its tools. Killing only
-    # the launcher leaves them running after a timeout or Host interruption.
-    return run_owned_process(
-        cmd,
-        workdir=workdir or cwd,
-        cwd=cwd,
-        env=env,
-        input=input,
-        stdout=stdout,
-        stderr=stderr,
-        timeout=timeout,
-    )
-
-
 def build_llm(
     *,
     provider: str,
@@ -1177,15 +926,14 @@ def build_llm(
     reasoning_effort: str,
     web_search: bool = False,
     timeout_seconds: int | None = None,
-) -> LLM:
+) -> CodexLLM:
+    common = dict(model=model, reasoning_effort=reasoning_effort, web_search=web_search, timeout_seconds=timeout_seconds)
     if provider in {"responses", "codex-responses"}:
         from .chat_api import ResponsesLLM
 
         base_url = os.environ.get("PACE_API_BASE_URL", "").strip()
         if not base_url or not os.environ.get("PACE_API_KEY"):
-            raise ValueError(
-                f"{provider} requires PACE_API_BASE_URL and PACE_API_KEY"
-            )
+            raise ValueError(f"{provider} requires PACE_API_BASE_URL and PACE_API_KEY")
         from urllib.parse import urlsplit
         endpoint = urlsplit(base_url)
         if (endpoint.scheme not in {"https", "http"} or not endpoint.hostname or endpoint.username
@@ -1194,28 +942,17 @@ def build_llm(
             raise ValueError("PACE_API_BASE_URL must be an API base URL without credentials or endpoint suffix")
         if provider == "codex-responses":
             return CodexLLM(
-                model=model, reasoning_effort=reasoning_effort, timeout_seconds=timeout_seconds,
-                web_search=web_search, cli_path=os.getenv("CODEX_CLI_PATH", "codex"),
+                **common, cli_path=os.getenv("CODEX_CLI_PATH", "codex"),
                 responses_base_url=base_url.rstrip("/"),
             )
-        max_retries = int(
-            os.environ.get("PACE_RESPONSES_MAX_RETRIES", ResponsesLLM.max_retries)
-        )
+        max_retries = int(os.environ.get("PACE_RESPONSES_MAX_RETRIES", ResponsesLLM.max_retries))
         if not 0 <= max_retries <= 20:
             raise ValueError("PACE_RESPONSES_MAX_RETRIES must be between 0 and 20")
         role_timeout_setting = os.environ.get("PACE_RESPONSES_ROLE_TIMEOUT_SECONDS", "").strip()
         role_timeout = int(role_timeout_setting) if role_timeout_setting else None
         if role_timeout is not None and role_timeout <= 0:
             raise ValueError("PACE_RESPONSES_ROLE_TIMEOUT_SECONDS must be a positive integer")
-        return ResponsesLLM(
-            model=model,
-            reasoning_effort=reasoning_effort,
-            web_search=web_search,
-            timeout_seconds=timeout_seconds,
-            base_url=base_url,
-            max_retries=max_retries,
-            role_timeout_seconds=role_timeout,
-        )
+        return ResponsesLLM(**common, base_url=base_url, max_retries=max_retries, role_timeout_seconds=role_timeout)
     if provider in {"newapi", "llmmelon"} and not (
         os.getenv("NL_PROOF_CODEX_AUTH_MODE") == "api_key"
         and os.getenv("NL_PROOF_CODEX_BASE_URL")
@@ -1227,18 +964,12 @@ def build_llm(
             "use scripts/run_batch.py with examples/quickstart/suite.json and config.local.json. No login fallback is allowed."
         )
     if provider in {"codex", "newapi", "llmmelon"}:
-        return CodexLLM(
-            model=model,
-            reasoning_effort=reasoning_effort,
-            cli_path=os.getenv("CODEX_CLI_PATH", "codex"),
-            web_search=web_search,
-            timeout_seconds=timeout_seconds,
-        )
+        return CodexLLM(**common, cli_path=os.getenv("CODEX_CLI_PATH", "codex"))
     raise ValueError(f"unknown provider: {provider}")
 
 
 def reduce_codex_event_timeline(text: str) -> CodexEventTimeline:
-    terminal_events: list[tuple[int, str, dict[str, Any]]] = []
+    terminal_index, terminal_kind, terminal_event = None, "NONE", {}
     generic_errors: list[dict[str, Any]] = []
     terminal_failures: list[dict[str, Any]] = []
     assistant_message = ""
@@ -1254,14 +985,14 @@ def reduce_codex_event_timeline(text: str) -> CodexEventTimeline:
             continue
         event_type = str(row.get("type") or "")
         if event_type in {"turn.completed", "thread.completed", "response.completed"}:
-            terminal_events.append((index, "SUCCESS", row))
+            terminal_index, terminal_kind, terminal_event = index, "SUCCESS", row
             raw_usage = row.get("usage")
             if not isinstance(raw_usage, dict):
                 raw_usage = {}
             usage["input_tokens"] += int(raw_usage.get("input_tokens") or 0)
             usage["output_tokens"] += int(raw_usage.get("output_tokens") or 0)
         elif event_type in {"turn.failed", "thread.failed", "response.failed"}:
-            terminal_events.append((index, "FAILURE", row))
+            terminal_index, terminal_kind, terminal_event = index, "FAILURE", row
             terminal_failures.append({"event_index": index, **row})
         elif event_type == "error":
             generic_errors.append({"event_index": index, **row})
@@ -1271,41 +1002,25 @@ def reduce_codex_event_timeline(text: str) -> CodexEventTimeline:
             # An empty final message supersedes prior progress messages too.
             # Otherwise a stale schema-shaped commentary becomes the result.
             assistant_message = message
-    if terminal_events:
-        terminal_index, terminal_kind, terminal_event = terminal_events[-1]
-    else:
-        terminal_index, terminal_kind, terminal_event = None, "NONE", {}
-    recovered = tuple(
-        event
-        for event in generic_errors
-        if terminal_kind == "SUCCESS"
-        and int(event.get("event_index") or 0) < int(terminal_index or 0)
-    )
+    if terminal_kind == "SUCCESS":
+        generic_errors = [
+            event for event in generic_errors if int(event.get("event_index") or 0) < terminal_index
+        ]
     return CodexEventTimeline(
         final_terminal_kind=terminal_kind,
         final_terminal_index=terminal_index,
         final_terminal_event=terminal_event,
         assistant_message=assistant_message,
-        recoverable_error_events=recovered
-        if terminal_kind == "SUCCESS"
-        else tuple(generic_errors),
+        recoverable_error_events=tuple(generic_errors),
         terminal_failure_events=tuple(terminal_failures),
         usage=usage,
         invalid_jsonl_line_count=invalid_lines,
     )
 
 
-@dataclass(frozen=True)
-class _RecoveredProcess:
-    """An interrupted Host can recover terminal output, but not the process exit code."""
-
-    returncode: None = None
-    stderr: str = ""
-
-
 def decide_transport_outcome(
     *,
-    completed: subprocess.CompletedProcess[str] | _RecoveredProcess,
+    completed: subprocess.CompletedProcess[str] | None,
     timeline: CodexEventTimeline,
     current_output_text: str,
     current_output_source: str,
@@ -1316,11 +1031,13 @@ def decide_transport_outcome(
     artifact_dir: Path,
     normalize_fields: bool = False,
 ) -> TransportResult:
+    stderr = (completed.stderr or "") if completed else ""
+    exit_code = completed.returncode if completed else None
     warnings = (
         tuple(_warning_from_event(event) for event in timeline.recoverable_error_events)
         if timeline.terminal_success
         else ()
-    ) + _provider_compatibility_warnings(completed.stderr)
+    ) + _provider_compatibility_warnings(stderr)
     terminal_authority = {
         "source": "PROVIDER_TERMINAL_EVENT",
         "authority_event_type": timeline.terminal_event_type,
@@ -1329,102 +1046,60 @@ def decide_transport_outcome(
         "invocation_id": invocation_id,
     }
 
-    if timeline.terminal_error:
-        error_code, retry_class, retryable = _classify_transport_failure(
-            completed=completed,
-            events=timeline,
-        )
-        code, message = _error_from_event(timeline.final_terminal_event)
-        authority = {
-            **terminal_authority,
-            "source": "PROVIDER_TERMINAL_FAILURE",
-            "authority_error_code": code,
-            "authority_classified_error_code": error_code,
-            "authority_schema_rejection": error_code == "invalid_json_schema",
-            "authority_error_message": message,
-        }
-        return TransportFailure(
-            invocation_id=invocation_id,
-            call_name=call_name,
-            error_code=error_code,
-            retry_class=retry_class,
-            retryable=retryable,
-            exit_code=completed.returncode,
-            terminal_event_type=timeline.terminal_event_type,
-            attempt_count=attempt_count,
-            diagnostics=({"stage": "transport", "message": message or error_code},),
-            artifact_dir=artifact_dir,
-            warnings=warnings,
-            authority_evidence=authority,
-        )
-
+    common = dict(
+        invocation_id=invocation_id, call_name=call_name, exit_code=exit_code,
+        terminal_event_type=timeline.terminal_event_type, attempt_count=attempt_count,
+        artifact_dir=artifact_dir,
+    )
     if not timeline.terminal_success:
-        error_code, retry_class, retryable = _classify_transport_failure(
-            completed=completed,
-            events=timeline,
+        code, message = _error_from_event(timeline.final_terminal_event) if timeline.terminal_error else ("", "")
+        latest = timeline.recoverable_error_events
+        prior_code, prior_message = _error_from_event(latest[-1]) if latest else ("", "")
+        error_code, retry_class, retryable = classify_model_error(
+            code or prior_code, "\n".join((message, prior_message, stderr)),
         )
-        diagnostic_message = (
-            _latest_nonterminal_error_message(timeline) or completed.stderr.strip()
-        )
+        if timeline.terminal_error:
+            authority = {
+                **terminal_authority,
+                "source": "PROVIDER_TERMINAL_FAILURE",
+                "authority_error_code": code,
+                "authority_classified_error_code": error_code,
+                "authority_schema_rejection": error_code == "invalid_json_schema",
+                "authority_error_message": message,
+            }
+            diagnostic = message or error_code
+        else:
+            if error_code == "transport_failed" and exit_code == 0:
+                error_code, retry_class, retryable = "missing_terminal_success", RETRY_NON_TRANSIENT, False
+            common["terminal_event_type"] = timeline.terminal_event_type or "process.exited_without_terminal"
+            authority = {"source": "PROCESS_AND_NONTERMINAL_EVENTS", "invocation_id": invocation_id}
+            diagnostic = prior_message or stderr.strip() or "Codex emitted no terminal completion event"
         return TransportFailure(
-            invocation_id=invocation_id,
-            call_name=call_name,
-            error_code=error_code,
-            retry_class=retry_class,
-            retryable=retryable,
-            exit_code=completed.returncode,
-            terminal_event_type=timeline.terminal_event_type
-            or "process.exited_without_terminal",
-            attempt_count=attempt_count,
-            diagnostics=(
-                {
-                    "stage": "transport",
-                    "message": diagnostic_message
-                    or "Codex emitted no terminal completion event",
-                },
-            ),
-            artifact_dir=artifact_dir,
-            warnings=warnings,
-            authority_evidence={
-                "source": "PROCESS_AND_NONTERMINAL_EVENTS",
-                "invocation_id": invocation_id,
-            },
+            **common, error_code=error_code, retry_class=retry_class, retryable=retryable,
+            diagnostics=({"stage": "transport", "message": diagnostic},),
+            warnings=warnings, authority_evidence=authority,
         )
 
     output = str(current_output_text or "").strip()
     tool_host_unavailable = (
         "timed out negotiating with the code-mode host"
-        in (completed.stderr or "").lower()
+        in (stderr or "").lower()
     )
-    if completed.returncode is not None and completed.returncode != 0:
-        warnings = warnings + (
+    if exit_code:
+        warnings += (
             {
                 "warning_class": "PROCESS_EXIT_AFTER_TERMINAL_SUCCESS",
-                "exit_code": completed.returncode,
+                "exit_code": exit_code,
                 "message": "valid terminal success is authoritative only if current output validation passes",
             },
         )
     if not output:
         return TransportFailure(
-            invocation_id=invocation_id,
-            call_name=call_name,
-            error_code="tool_host_negotiation_timeout"
-            if tool_host_unavailable
-            else "TRANSPORT_EMPTY",
-            retry_class=RETRY_TRANSIENT
-            if tool_host_unavailable
-            else RETRY_MODEL_REPRESENTATION,
+            **common,
+            error_code="tool_host_negotiation_timeout" if tool_host_unavailable else "TRANSPORT_EMPTY",
+            retry_class=RETRY_TRANSIENT if tool_host_unavailable else RETRY_MODEL_REPRESENTATION,
             retryable=tool_host_unavailable,
-            exit_code=completed.returncode,
-            terminal_event_type=timeline.terminal_event_type,
-            attempt_count=attempt_count,
-            diagnostics=(
-                {
-                    "stage": "output",
-                    "message": "terminal success contained no current output",
-                },
-            ),
-            artifact_dir=artifact_dir,
+            diagnostics=({"stage": "output", "message": "terminal success contained no current output"},),
             warnings=warnings,
             authority_evidence=terminal_authority,
         )
@@ -1437,9 +1112,7 @@ def decide_transport_outcome(
         try:
             parsed, escape_positions = load_model_json(output)
         except json.JSONDecodeError as exc:
-            schema_errors = [
-                {"stage": "output_parse", "json_pointer": "/", "message": str(exc)}
-            ]
+            schema_errors = [{"stage": "output_parse", "json_pointer": "/", "message": str(exc)}]
             error_code = "output_json_invalid"
         else:
             pointers = []
@@ -1467,16 +1140,11 @@ def decide_transport_outcome(
             # A completed JSON receipt with invalid fields belongs to its role.
             tool_failure = tool_host_unavailable and error_code == "output_json_invalid"
             return TransportFailure(
-                invocation_id=invocation_id,
-                call_name=call_name,
+                **common,
                 error_code="tool_host_negotiation_timeout" if tool_failure else error_code,
                 retry_class=RETRY_TRANSIENT if tool_failure else RETRY_MODEL_REPRESENTATION,
                 retryable=tool_failure,
-                exit_code=completed.returncode,
-                terminal_event_type=timeline.terminal_event_type,
-                attempt_count=attempt_count,
                 diagnostics=tuple(schema_errors),
-                artifact_dir=artifact_dir,
                 output_schema_valid=False,
                 text=str(current_output_text or ""),
                 warnings=warnings,
@@ -1496,15 +1164,11 @@ def decide_transport_outcome(
             },
         )
     return TransportSuccess(
+        **common,
         text=output,
-        invocation_id=invocation_id,
-        call_name=call_name,
-        exit_code=completed.returncode,
-        terminal_event_type=timeline.terminal_event_type,
+        validated_json=(output, output_schema, parsed) if schema_valid and normalize_fields else None,
         accepted_output_source=current_output_source,
         output_schema_valid=schema_valid,
-        attempt_count=attempt_count,
-        artifact_dir=artifact_dir,
         warnings=warnings,
         authority_evidence={
             **terminal_authority,
@@ -1526,9 +1190,7 @@ def _assistant_message_from_event(row: dict[str, Any]) -> str | None:
     if event_type in {"agent_message", "assistant_message", "message.completed"}:
         role = str(row.get("role") or "assistant")
         if role in {"assistant", "agent"}:
-            return str(
-                row.get("text") or row.get("content") or row.get("message") or ""
-            ).strip()
+            return str(row.get("text") or row.get("content") or row.get("message") or "").strip()
     return None
 
 
@@ -1590,9 +1252,7 @@ def _merge_stream_warnings(existing, stderr_rows):
             merged.append(row)
         else:
             paired.add(match)
-            merged[match].update(
-                sources=["stdout", "stderr"], stderr_message=row["message"]
-            )
+            merged[match].update(sources=["stdout", "stderr"], stderr_message=row["message"])
     return tuple(merged)
 
 
@@ -1636,27 +1296,15 @@ def _provider_compatibility_warnings(stderr: str) -> tuple[dict[str, Any], ...]:
     )
 
 
-def _latest_nonterminal_error_message(timeline: CodexEventTimeline) -> str:
-    if not timeline.recoverable_error_events:
-        return ""
-    return _error_from_event(timeline.recoverable_error_events[-1])[1]
-
-
 def _write_transport_result(
-    invocation_dir: Path,
-    result: TransportResult,
-    *,
-    model: str,
-    reasoning_effort: str,
+    invocation_dir: Path, result: TransportResult, *, model: str, reasoning_effort: str,
+    effective_retry_policy: dict[str, Any] | None = None,
 ) -> None:
-    _write_json_atomic(
-        invocation_dir / "transport_result.json",
-        {
-            **_transport_payload(result),
-            "model": model,
-            "reasoning_effort": reasoning_effort,
-        },
-    )
+    payload = _transport_payload(result)
+    payload.update(model=model, reasoning_effort=reasoning_effort)
+    if effective_retry_policy is not None:
+        payload["effective_retry_policy"] = effective_retry_policy
+    _write_json_atomic(invocation_dir / "transport_result.json", payload)
 
 
 def _transport_payload(result: TransportResult) -> dict[str, Any]:
@@ -1683,6 +1331,8 @@ def _transport_payload(result: TransportResult) -> dict[str, Any]:
             "diagnostics": [],
             "recovered_transport_warning": bool(result.warnings),
         }
+    validation_failed = result.output_schema_valid is False
+    validation_errors = list(result.diagnostics) if validation_failed else []
     return {
         **common,
         "status": "ABORTED" if result.error_code == "interrupted" else "FAILED",
@@ -1694,15 +1344,9 @@ def _transport_payload(result: TransportResult) -> dict[str, Any]:
         "accepted_output_source": "",
         "output_schema_valid": result.output_schema_valid,
         "diagnostics": list(result.diagnostics),
-        "validation_stage": "HOST_OUTPUT_VALIDATION"
-        if result.output_schema_valid is False
-        else "",
-        "validation_error_count": len(result.diagnostics)
-        if result.output_schema_valid is False
-        else 0,
-        "validation_errors": list(result.diagnostics)
-        if result.output_schema_valid is False
-        else [],
+        "validation_stage": "HOST_OUTPUT_VALIDATION" if validation_failed else "",
+        "validation_error_count": len(validation_errors),
+        "validation_errors": validation_errors,
         "failure_id": result.failure_id,
         "root_failure_id": result.root_failure_id,
         "fatal_scope": result.fatal_scope,
@@ -1720,55 +1364,31 @@ def classify_model_error(
     """One classification for provider replies and the completed CLI timeline."""
     code = code.lower()
     text = (code + "\n" + message).lower()
+
+    def contains(*markers: str) -> bool:
+        return any(marker in text for marker in markers)
+
     if http_status is None:
         status = re.search(r"\b(?:http(?: status)?|status)\s*[:=]?\s*(\d{3})\b", text)
         if status:
             http_status = int(status.group(1))
-    if any(
-        marker in text
-        for marker in (
-            "insufficient_quota",
-            "insufficient quota",
-            "insufficient account balance",
-            "insufficient balance",
-            "credit balance",
-            "quota_exceeded",
-            "quota exhausted",
-            "exceeded your current quota",
-            "billing_hard_limit",
-            "余额不足",
-            "额度不足",
-            "配额不足",
-        )
+    if contains(
+        "insufficient_quota", "insufficient quota", "insufficient account balance",
+        "insufficient balance", "credit balance", "quota_exceeded", "quota exhausted",
+        "exceeded your current quota", "billing_hard_limit", "余额不足", "额度不足", "配额不足",
     ):
         return "insufficient_quota", RETRY_CONFIGURATION, False
-    if code == "invalid_json_schema" or any(
-        marker in text
-        for marker in (
-            "invalid schema for response_format",
-            "missing required schema field",
-            "additionalproperties is required",
-        )
+    if code == "invalid_json_schema" or contains(
+        "invalid schema for response_format", "missing required schema field",
+        "additionalproperties is required",
     ):
         return "invalid_json_schema", RETRY_DETERMINISTIC_HOST, False
-    if code in {"authentication_error", "invalid_api_key", "permission_denied"} or any(
-        marker in text
-        for marker in (
-            "invalid api key",
-            "incorrect api key",
-            "permission denied",
-            "unauthorized",
-        )
+    if code in {"authentication_error", "invalid_api_key", "permission_denied"} or contains(
+        "invalid api key", "incorrect api key", "permission denied", "unauthorized",
     ):
         return code or "authentication_error", RETRY_CONFIGURATION, False
-    if code == "model_not_found" or any(
-        marker in text
-        for marker in (
-            "model not found",
-            "model access",
-            "unsupported model",
-            "unknown model",
-        )
+    if code == "model_not_found" or contains(
+        "model not found", "model access", "unsupported model", "unknown model",
     ):
         return "model_not_found", RETRY_CONFIGURATION, False
     if code in {
@@ -1776,15 +1396,9 @@ def classify_model_error(
         "context_length_exceeded",
         "context_window_exceeded",
         "prompt_too_long",
-    } or any(
-        marker in text
-        for marker in (
-            "context length exceeded",
-            "maximum context length",
-            "context window exceeded",
-            "prompt is too long",
-            "too many tokens",
-        )
+    } or contains(
+        "context length exceeded", "maximum context length", "context window exceeded",
+        "prompt is too long", "too many tokens",
     ):
         return "context_overflow", RETRY_NON_TRANSIENT, False
     if code in {
@@ -1792,28 +1406,14 @@ def classify_model_error(
         "unsupported_parameter",
         "unsupported_value",
         "invalid_request_error",
-    } or any(
-        marker in text
-        for marker in (
-            "invalidparameter",
-            "this text.format type is unavailable",
-            "unsupported parameter",
-            "unsupported value",
-            "not supported with this model",
-            "does not support",
-            "unknown variant",
-        )
+    } or contains(
+        "invalidparameter", "this text.format type is unavailable", "unsupported parameter",
+        "unsupported value", "not supported with this model", "does not support", "unknown variant",
     ):
         return "unsupported_request_parameter", RETRY_CONFIGURATION, False
-    if any(
-        marker in text
-        for marker in (
-            "certificate verify failed",
-            "certificate_verify_failed",
-            "hostname mismatch",
-            "name or service not known",
-            "nodename nor servname provided",
-        )
+    if contains(
+        "certificate verify failed", "certificate_verify_failed", "hostname mismatch",
+        "name or service not known", "nodename nor servname provided",
     ):
         return code or "connection_configuration_error", RETRY_CONFIGURATION, False
     if http_status in {401, 403, 407}:
@@ -1826,79 +1426,19 @@ def classify_model_error(
         return code or f"http_{http_status}", RETRY_CONFIGURATION, False
     if (
         http_status in {408, 429, 500, 502, 503, 504}
-        or code
-        in {
-            "rate_limit_exceeded",
-            "too_many_requests",
-            "server_error",
-            "overloaded_error",
-        }
-        or any(
-            marker in text
-            for marker in (
-                "selected model is at capacity",
-                "model is at capacity",
-                "temporarily unavailable",
-                "please try again",
-                "rate limit",
-                "rate_limit_exceeded",
-                "too_many_requests",
-                "concurrency limit exceeded",
-                "502 bad gateway",
-                "503 service unavailable",
-                "504 gateway timeout",
-                "timeout",
-                "timed out",
-                "overloaded",
-                "stream disconnected",
-                "upstream response stream was interrupted",
-                "connection reset",
-                "connection refused",
-                "connection closed",
-                "connection aborted",
-                "connection failed",
-                "broken pipe",
-                "temporary failure in name resolution",
-                "missing field in models response",
-                "json stream truncation",
-            )
+        or code == "server_error"
+        or contains(
+            "model is at capacity", "temporarily unavailable", "please try again", "rate limit",
+            "rate_limit_exceeded", "too_many_requests", "concurrency limit exceeded",
+            "502 bad gateway", "503 service unavailable", "timeout", "timed out", "overloaded",
+            "stream disconnected", "upstream response stream was interrupted", "connection reset",
+            "connection refused", "connection closed", "connection aborted", "connection failed",
+            "broken pipe", "temporary failure in name resolution",
+            "missing field in models response", "json stream truncation",
         )
     ):
         return code or "transient_execution_error", RETRY_TRANSIENT, True
     return code or "transport_failed", RETRY_NON_TRANSIENT, False
-
-
-def _classify_transport_failure(
-    *,
-    completed: subprocess.CompletedProcess[str] | _RecoveredProcess,
-    events: CodexEventTimeline,
-) -> tuple[str, str, bool]:
-    terminal_code, terminal_message = (
-        _error_from_event(events.final_terminal_event)
-        if events.terminal_error
-        else ("", "")
-    )
-    latest = (
-        events.recoverable_error_events[-1] if events.recoverable_error_events else {}
-    )
-    generic_code, generic_message = _error_from_event(latest)
-    result = classify_model_error(
-        terminal_code or generic_code,
-        "\n".join(
-            (
-                terminal_message,
-                generic_message,
-                completed.stderr if not events.terminal_success else "",
-            )
-        ),
-    )
-    if (
-        result[0] == "transport_failed"
-        and not events.terminal_error
-        and completed.returncode == 0
-    ):
-        return "missing_terminal_success", RETRY_NON_TRANSIENT, False
-    return result
 
 
 def _retry_count_from_env(default: int) -> int:
@@ -1923,10 +1463,7 @@ def _retry_delay_seconds(attempt: int) -> float:
         RETRY_BACKOFF_MAX_SECONDS,
         RETRY_BACKOFF_BASE_SECONDS * (2 ** (attempt_index - 1)),
     )
-    return min(
-        RETRY_BACKOFF_MAX_SECONDS,
-        upper_bound * random.uniform(0.8, 1.2),
-    )
+    return min(RETRY_BACKOFF_MAX_SECONDS, upper_bound * random.uniform(0.8, 1.2))
 
 
 def _timeout_from_env(default: int | None) -> int | None:

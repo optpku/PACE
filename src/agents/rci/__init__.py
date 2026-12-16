@@ -2,7 +2,7 @@
 
 from .phase_runner import RciPhaseError, RciPhaseResult, RciPhaseRunner
 from .pipeline import RciPipeline
-from .roles import ROLE_BINDINGS, RciRoleBinding, role_binding
+from .roles import ROLE_BINDINGS, RciRoleBinding
 
 __all__ = [
     "ROLE_BINDINGS",
@@ -11,5 +11,4 @@ __all__ = [
     "RciPhaseRunner",
     "RciPipeline",
     "RciRoleBinding",
-    "role_binding",
 ]

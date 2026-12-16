@@ -15,12 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-from .workspace import (
-    _write_json_atomic,
-    _write_text_atomic,
-    current_turn,
-    is_rci_critic_material,
-)
+from .workspace import _write_json_atomic, _write_text_atomic, current_turn, is_rci_critic_material
 
 FINDINGS_STATE_REF = "work/state/findings.json"
 FINDINGS_INDEX_REF = "results/findings/README.md"
@@ -84,9 +79,7 @@ def committed_round_reading_refs(root: Path, result_ref: str) -> tuple[str, ...]
     """Surface the accepted handoff, its Reporter summary and all local finding reviews."""
     folder = (root / result_ref).parent
     refs = [result_ref]
-    if (folder / "reporter_result.json").is_file() and (
-        folder / "progress.md"
-    ).is_file():
+    if (folder / "reporter_result.json").is_file() and (folder / "progress.md").is_file():
         refs.append((folder / "progress.md").relative_to(root).as_posix())
     refs.extend(
         str(Path(ref).with_suffix(".verification.json"))
@@ -96,9 +89,10 @@ def committed_round_reading_refs(root: Path, result_ref: str) -> tuple[str, ...]
     return tuple(refs)
 
 
-def committed_finding_refs(root: Path, result_ref: str) -> tuple[str, ...]:
+def committed_finding_refs(root: Path, result_ref: str, *, result=None) -> tuple[str, ...]:
     """Read the submitted original manuscripts, without creating proof copies."""
-    result = json.loads((root / result_ref).read_text())
+    if result is None:
+        result = json.loads((root / result_ref).read_text())
     if result["status"] != "SUCCEEDED":
         return ()
     if result["agent_id"] in {"research", "prover", "rci"}:
@@ -247,16 +241,12 @@ def publish_finding(
     if row is None:
         action = publication["action"]
         if action not in {"CREATE", "UPDATE", "NONE"}:
-            raise ValueError(
-                "finding publication action must be CREATE, UPDATE or NONE"
-            )
+            raise ValueError("finding publication action must be CREATE, UPDATE or NONE")
         previous = None
         finding_id, reference = "", ""
         if action == "UPDATE":
             reference = publication["finding_ref"]
-            previous = next(
-                (item for item in entries if reference in finding_aliases(item)), None
-            )
+            previous = next((item for item in entries if reference in finding_aliases(item)), None)
             if previous is None:
                 raise ValueError("UPDATE must name a current finding")
             finding_id = previous["finding_id"]
@@ -459,7 +449,5 @@ def write_dependency_manifest(
         )
     for entry in entries:
         check_dependency_entry(workdir, entry, target_contract_id)
-    _write_json_atomic(
-        workdir / ref, {"target_contract_id": target_contract_id, "entries": entries}
-    )
+    _write_json_atomic(workdir / ref, {"target_contract_id": target_contract_id, "entries": entries})
     return ref, entries

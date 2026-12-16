@@ -12,24 +12,18 @@ from pace.agents.director.findings import check_stage_findings
 from pace.agents.director.loop import DirectorLedEngine
 from pace.agents.director.state import DirectorLedEngineError, DirectorLedState
 from pace.agents.director.verification import build_default_verifier
-from pace.agents.director.workflow import (
-    finalize_engine_failure,
-    initialize_research_turn,
-    run_research_turn,
-)
-from pace.agents.orientation import (
-    run_problem_orientation,
-)
+from pace.agents.director.workflow import finalize_engine_failure, initialize_engine, run_research_turn
+from pace.agents.orientation import run_problem_orientation
 from pace.artifacts.setup import load_setup, save_setup, setup_ref
-from pace.artifacts.workspace import RunWorkspace, work_ref
+from pace.artifacts.workspace import RunWorkspace
+from pace.orchestrator.memory import commit_round_memory
+from pace.orchestrator.recovery import RecoveryError
+from pace.orchestrator.results import publish_stage_findings, publish_terminal_report
 from pace.contracts.problem.loader import Problem, canonical_problem_text
-from pace.pipeline_types import (
-    PipelineConfig,
-    PipelineResult,
-)
+from pace.pipeline_types import PipelineConfig, PipelineResult
 from pace.reporting.terminal_report import FINAL_REPORT_SCHEMA_VERSION
 from pace.runtime.role_models import RoleModels
-from pace.runtime.profiling import ProfileRecorder
+from pace.artifacts.events import profile_span
 from pace.runtime.prompts import (
     materialize_run_resources,
     prompt_root,
@@ -39,16 +33,10 @@ from pace.runtime.prompts import (
 from pace.runtime.semantic import StructuredSemanticResult
 
 
-def _director_control_context(
-    *,
-    research_context: dict[str, Any] | None,
-    mode: str | None,
-) -> str:
+def _director_control_context(*, research_context: dict[str, Any] | None, mode: str | None) -> str:
     """Expose only scheduling metadata to the Director prompt."""
 
-    rows = [
-        f"mode={str(mode or '').strip()}",
-    ]
+    rows = [f"mode={str(mode or '').strip()}"]
     if isinstance(research_context, dict):
         refs = research_context.get("input_refs")
         if isinstance(refs, (list, tuple)):
@@ -61,32 +49,22 @@ def _director_control_context(
 class DirectorHarness:
     """Own one turn from resource setup and Orientation to its terminal delivery."""
 
-    def __init__(
-        self,
-        config: PipelineConfig,
-        *,
-        initialize_memory,
-        commit_memory,
-        commit_results,
-        publish_terminal,
-    ) -> None:
+    def __init__(self, config: PipelineConfig) -> None:
         self.config = config
-        self.initialize_memory = initialize_memory
-        self.commit_memory = commit_memory
         self.models = RoleModels(config)
-        self.commit_results = partial(commit_results, editor=self._edit_results)
-        self.publish_terminal = partial(publish_terminal, editor=self._edit_results)
+        self.commit_memory = commit_round_memory
+        self.commit_results = partial(publish_stage_findings, editor=self._edit_results)
+        self.publish_terminal = partial(publish_terminal_report, editor=self._edit_results)
 
     def _edit_results(self, **batch):
         from pace.agents.reporter_library import edit_results
 
         edit_results(llm=self.models.core, **batch)
 
-    def _prepare_turn_handoff(self, ws: RunWorkspace, source_turn_id: str) -> None:
+    @staticmethod
+    def _prepare_turn_handoff(ws: RunWorkspace, source_turn_id: str) -> None:
         """Bind the prior committed records for the next mathematical task."""
-        context = json.loads(
-            ws.path(ws.work_ref("input/continuation_context.json")).read_text()
-        )
+        context = json.loads(ws.path(ws.work_ref("input/continuation_context.json")).read_text())
         refs = tuple(dict.fromkeys(context["input_refs"]))
         ws.write_text_atomic(
             ws.work_ref("input/handoff.md"),
@@ -96,21 +74,8 @@ class DirectorHarness:
             + "\n",
         )
 
-    def _commit_execution_policies(
-        self, ws: RunWorkspace, policy: dict[str, Any]
-    ) -> None:
-        resources = ws.path(ws.work_ref("resources"))
-        if resources.exists():
-            validate_resource_snapshot(
-                resources, resource_variant=policy["resource_variant"]
-            )
-        else:
-            materialize_run_resources(
-                ws.root, resource_variant=policy["resource_variant"]
-            )
-        if policy["mode"] is None:
-            prepare_agent_environments(ws.root, mode=None)
-            return
+    @staticmethod
+    def _save_policy(ws: RunWorkspace, policy: dict[str, Any]) -> None:
         ws.write_json(
             ws.work_ref("state/research_execution_policy.json"),
             {
@@ -128,93 +93,78 @@ class DirectorHarness:
                 "max_rounds": policy.get("max_rounds"),
             },
         )
-        prepare_agent_environments(ws.root, mode=policy["mode"])
 
-    def _prepare_setup(
+    def prepare(
         self,
         ws: RunWorkspace,
         problem: Problem,
         *,
+        request: str,
         research_context: dict[str, Any] | None = None,
         source_turn_id: str = "",
     ) -> dict[str, Any]:
         """Save initialization before callbacks or cancellable model work."""
-        state = load_setup(ws.root)
-        if state is None:
-            state = {
-                "schema_version": "setup_state/v2",
-                "turn_id": ws.turn_id,
-                "problem_text": canonical_problem_text(problem.text),
-                "phase": "RESOURCES",
-                "policy": {
-                    "resource_variant": self.config.resource_variant,
-                    "max_proof_states": self.config.max_proof_states,
-                    "max_calls": self.config.max_calls,
-                    "max_seconds": self.config.max_seconds,
-                    **({"rci_exploration_seconds": self.config.rci_exploration_seconds}
-                       if self.config.rci_exploration_seconds else {}),
-                    "max_rounds": self.config.max_rounds,
-                    "mode": self.config.mode,
-                    "requested_mode": self.config.mode,
-                    "control_context": _director_control_context(
-                        research_context=research_context,
-                        mode=self.config.mode,
-                    ),
-                },
-                "failure_refs": [],
-                "source_turn_id": source_turn_id,
-            }
-            save_setup(ws.root, state)
+        text = canonical_problem_text(problem.text)
+        ws.write_text(ws.work_ref("input/request.md"), request)
+        ws.write_text(ws.work_ref("input/problem.md"), text)
+        state = {
+            "schema_version": "setup_state/v2",
+            "turn_id": ws.turn_id,
+            "problem_text": text,
+            "phase": "RESOURCES",
+            "policy": {
+                "resource_variant": self.config.resource_variant,
+                "max_proof_states": self.config.max_proof_states,
+                "max_calls": self.config.max_calls,
+                "max_seconds": self.config.max_seconds,
+                **({"rci_exploration_seconds": self.config.rci_exploration_seconds}
+                   if self.config.rci_exploration_seconds else {}),
+                "max_rounds": self.config.max_rounds,
+                "mode": self.config.mode,
+                "requested_mode": self.config.mode,
+                "control_context": _director_control_context(
+                    research_context=research_context,
+                    mode=self.config.mode,
+                ),
+            },
+            "failure_refs": [],
+            "source_turn_id": source_turn_id,
+        }
+        save_setup(ws.root, state)
         return state
 
-    def run(
-        self,
-        ws: RunWorkspace,
-        problem: Problem,
-        state: dict[str, Any],
-    ) -> PipelineResult:
+    def run(self, ws: RunWorkspace, problem: Problem, state: dict[str, Any]) -> PipelineResult:
         """Finish shared initialization, then hand off to the saved engine."""
-        profiler = ProfileRecorder(
-            enabled=self.config.profile,
-            workdir=ws.root,
-            path=ws.path(ws.work_ref("events.jsonl")) if self.config.profile else None,
-        )
         from pace.artifacts.events import publish_progress
 
-        publish_progress(
-            ws.root, task_id="orientation", stage="orientation", status="started"
-        )
+        publish_progress(ws.root, task_id="orientation", stage="orientation", status="started")
         reason = "resource_setup_failed"
         try:
-            initializing_resources = state["phase"] == "RESOURCES"
-            if initializing_resources:
-                self._commit_execution_policies(ws, state["policy"])
-                state["phase"] = (
-                    "HANDOFF" if state.get("source_turn_id") else "ORIENTATION"
-                )
+            resources = ws.path(ws.work_ref("resources"))
+            variant = state["policy"]["resource_variant"]
+            if state["phase"] == "RESOURCES" and not resources.exists():
+                materialize_run_resources(ws.root, resource_variant=variant)
+            validate_resource_snapshot(resources, resource_variant=variant)
+            mode = state["policy"]["mode"]
+            if state["phase"] == "RESOURCES":
+                if mode is not None:
+                    self._save_policy(ws, state["policy"])
+                state["phase"] = "HANDOFF" if state.get("source_turn_id") else "ORIENTATION"
                 save_setup(ws.root, state)
-            validate_resource_snapshot(
-                ws.path(ws.work_ref("resources")),
-                resource_variant=state["policy"]["resource_variant"],
-            )
-            if not initializing_resources:
-                prepare_agent_environments(ws.root, mode=state["policy"]["mode"])
             if state["phase"] == "HANDOFF":
                 self._prepare_turn_handoff(ws, state["source_turn_id"])
                 state["phase"] = "ORIENTATION"
                 save_setup(ws.root, state)
 
             def select_mode(mode, source, reason):
-                state["policy"].update(
-                    mode=mode, mode_source=source, mode_reason=reason
-                )
+                state["policy"].update(mode=mode, mode_source=source, mode_reason=reason)
                 state["policy"]["control_context"] = "\n".join(
                     f"mode={mode}" if line.startswith("mode=") else line
                     for line in state["policy"]["control_context"].splitlines()
                 )
                 # The orientation receipt is committed before this derived policy.
                 save_setup(ws.root, state)
-                self._commit_execution_policies(ws, state["policy"])
+                self._save_policy(ws, state["policy"])
                 publish_progress(
                     ws.root,
                     task_id="mode-selection",
@@ -227,7 +177,7 @@ class DirectorHarness:
 
             reason = "problem_orientation_failed"
             if state["phase"] == "ORIENTATION":
-                with profiler.span("pipeline.problem_orientation"):
+                with profile_span(ws.root, "pipeline.problem_orientation", enabled=self.config.profile):
                     orientation = run_problem_orientation(
                         llm=self.models.core,
                         workdir=ws.root,
@@ -235,10 +185,7 @@ class DirectorHarness:
                         requested_mode=state["policy"].get("requested_mode"),
                         on_mode_selected=select_mode,
                     )
-                ws.write_json(
-                    ws.work_ref("orientation/problem_orientation_result.json"),
-                    orientation,
-                )
+                ws.write_json(ws.work_ref("orientation/problem_orientation_result.json"), orientation)
                 if (
                     not isinstance(orientation, dict)
                     or orientation.get("stage_status") != "READY"
@@ -253,43 +200,9 @@ class DirectorHarness:
                 state.update(phase="CONTEXT", orientation=orientation)
                 save_setup(ws.root, state)
             reason = "director_led_setup_failed"
+            prepare_agent_environments(ws.root, mode=state["policy"]["mode"])
             if state["phase"] == "CONTEXT":
-                if state["policy"]["mode"] == "proof":
-                    from pace.agents.director.proof import initialize_proof_state
-                    from pace.artifacts.context import build_context_manifest
-                    from pace.contracts.proof.binding import load_active_target
-
-                    self.initialize_memory(
-                        ws,
-                        context_manifest=build_context_manifest(
-                            target_contract=load_active_target(ws.root),
-                            problem_ref=ws.work_ref("input/problem.md"),
-                            target_contract_ref=ws.work_ref(
-                                "input/target_contract.json"
-                            ),
-                            problem_brief_ref=state["orientation"].get(
-                                "problem_brief_ref", ""
-                            ),
-                            orientation_ref=ws.work_ref(
-                                "orientation/problem_orientation_result.json"
-                            ),
-                        ),
-                    )
-                    from pace.pipeline_types import DEFAULT_PROOF_LOOPS
-
-                    initialize_proof_state(
-                        ws,
-                        max_loops=state["policy"]["max_proof_states"]
-                        or DEFAULT_PROOF_LOOPS,
-                        resource_variant=state["policy"]["resource_variant"],
-                    )
-                else:
-                    initialize_research_turn(
-                        ws,
-                        state["orientation"],
-                        state["policy"]["max_proof_states"],
-                        self.initialize_memory,
-                    )
+                initialize_engine(ws, state["orientation"], state["policy"])
                 state["phase"] = "READY"
                 save_setup(ws.root, state)
         except Exception as exc:
@@ -321,195 +234,87 @@ class DirectorHarness:
         if state["policy"]["mode"] == "proof":
             from pace.agents.director.proof import run_proof
 
-            return run_proof(self, ws)
-        initial = DirectorLedState.from_json(
-            json.loads(
-                ws.path(ws.work_ref("state/director_state.json")).read_text(
-                    encoding="utf-8"
-                )
-            )
-        )
+            proof_state = ws.path(ws.work_ref("state/proof_state.json"))
+            return run_proof(self, ws, json.loads(proof_state.read_text()))
+        from pace.agents.director.recovery import load_director_checkpoint
+
+        initial = load_director_checkpoint(ws)
         if (
             initial.phase != "DIRECTOR"
             or initial.round_index != 0
             or initial.proof_states_used != 0
         ):
-            raise ValueError(
-                "initialization handoff must use the pristine Director checkpoint"
-            )
+            raise ValueError("initialization handoff must use the pristine Director checkpoint")
         return run_research_turn(
             ws,
             problem,
-            profiler,
             initial,
             self._build_director_led_engine,
+            profile=self.config.profile,
             publish_terminal=self.publish_terminal,
         )
 
     def resume(
         self,
-        workspace: RunWorkspace,
-        checkpoint: dict[str, Any],
-        continuation_action: str,
+        ws: RunWorkspace,
+        checkpoint: dict[str, Any] | DirectorLedState,
+        action: str,
         *,
         finalize: bool = False,
-    ) -> PipelineResult | Path:
-        if finalize and continuation_action in {"WRITING", "PROOF", "SETUP"}:
-            from pace.orchestrator.recovery import RecoveryError
-
+    ) -> PipelineResult:
+        if finalize and action != "RESEARCH":
             raise RecoveryError(
                 "finalization_requires_research_boundary",
                 "--finalize requires an initialized research turn at a Director boundary",
             )
-        if continuation_action == "PROOF":
-            from pace.agents.director.proof import run_proof
-            from pace.orchestrator.recovery import RecoveryError
+        problem_path = ws.path(ws.work_ref("input/problem.md"))
+        if action == "SETUP":
+            problem = Problem(ws.problem_id, checkpoint["problem_text"], str(problem_path))
+            return self.run(ws, problem, checkpoint)
 
-            try:
-                saved = json.loads(
-                    workspace.path(
-                        workspace.work_ref("state/proof_state.json")
-                    ).read_text()
-                )
-                policy = json.loads(
-                    workspace.path(
-                        workspace.work_ref("state/research_execution_policy.json")
-                    ).read_text()
-                )
-                if not isinstance(saved, dict) or not isinstance(policy, dict):
-                    raise ValueError(
-                        "proof checkpoint and execution policy must be objects"
-                    )
-                if (
-                    policy.get("mode") != "proof"
-                    or saved != checkpoint
-                    or saved.get("engine") != "proof"
-                    or saved.get("turn_id") != workspace.turn_id
-                ):
-                    raise ValueError(
-                        "proof action differs from the committed turn and checkpoint"
-                    )
-            except (OSError, ValueError, TypeError) as exc:
-                raise RecoveryError("invalid_proof_checkpoint", str(exc)) from exc
-
-            validate_resource_snapshot(
-                workspace.path(workspace.work_ref("resources")),
-                resource_variant=policy["resource_variant"],
-            )
-            prepare_agent_environments(workspace.root, mode="proof")
-            return run_proof(self, workspace)
-        from pace.agents.director.recovery import (
-            RecoveryError,
-            load_director_checkpoint,
-        )
-
-        if continuation_action == "SETUP":
-            saved = load_setup(workspace.root)
-            if saved != checkpoint or saved is None:
-                raise RecoveryError(
-                    "invalid_setup_checkpoint",
-                    "initialization checkpoint differs from the requested action",
-                )
-            return self.run(
-                workspace,
-                Problem(
-                    problem_id=workspace.problem_id,
-                    text=saved["problem_text"],
-                    source=str(workspace.path(workspace.work_ref("input/problem.md"))),
-                ),
-                saved,
-            )
-        if (
-            not prompt_root(workspace.root).is_dir()
-            or not workspace.path(
-                work_ref(workspace.root, "resources"), "skills"
-            ).is_dir()
-        ):
-            raise RecoveryError(
-                "missing_resource_snapshot", "run has no complete resource snapshot"
-            )
+        resources = ws.path(ws.work_ref("resources"))
+        if not all((resources / folder).is_dir() for folder in ("prompts", "skills")):
+            raise RecoveryError("missing_resource_snapshot", "run has no complete resource snapshot")
         try:
-            policy = json.loads(
-                workspace.path(
-                    work_ref(workspace.root, "state/research_execution_policy.json")
-                ).read_text(encoding="utf-8")
-            )
-            if policy["resource_variant"] not in {"standard", "weak"}:
+            policy = json.loads(ws.path(ws.work_ref("state/research_execution_policy.json")).read_text())
+            variant = policy["resource_variant"]
+            if variant not in {"standard", "weak"}:
                 raise ValueError("resource selection is invalid")
-            if workspace.path(
-                work_ref(workspace.root, "resources/manifest.json")
-            ).is_file():
-                validate_resource_snapshot(
-                    workspace.path(work_ref(workspace.root, "resources")),
-                    resource_variant=policy["resource_variant"],
-                )
-        except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+            if action == "PROOF" or (resources / "manifest.json").is_file():
+                validate_resource_snapshot(resources, resource_variant=variant)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
             raise RecoveryError(
-                "invalid_resource_snapshot",
-                "run resource selection is missing or invalid",
+                "invalid_resource_snapshot", "run resource selection is missing or invalid"
             ) from exc
-        # Role homes are derived files outside the run. Rebuild them from this
-        # turn's frozen prompts before either transport opens the next role.
-        prepare_agent_environments(workspace.root, mode=policy["mode"])
-        return self._resume_director_led(
-            workspace,
-            checkpoint,
-            continuation_action,
-            committed_state=load_director_checkpoint(workspace),
-            finalize=finalize,
-        )
+        if policy.get("mode") != action.lower():
+            raise RecoveryError("invalid_turn_checkpoint", "saved engine differs from the execution policy")
+        if action == "PROOF" and checkpoint.get("resource_variant") != variant:
+            raise RecoveryError("invalid_proof_checkpoint", "proof and execution policy disagree")
 
-    def _resume_director_led(
-        self,
-        workspace: RunWorkspace,
-        checkpoint: dict[str, Any],
-        continuation_action: str,
-        *,
-        committed_state: dict[str, Any],
-        finalize: bool = False,
-    ) -> PipelineResult:
-        """Continue a Director-led state without replaying Orientation."""
+        # Role homes live outside the run. Rebuild from this turn's frozen prompts.
+        prepare_agent_environments(ws.root, mode=policy["mode"])
+        if action == "PROOF":
+            from pace.agents.director.proof import run_proof
 
-        profiler = ProfileRecorder(
-            enabled=self.config.profile,
-            workdir=workspace.root,
-            path=workspace.path(work_ref(workspace.root, "events.jsonl"))
-            if self.config.profile
-            else None,
-        )
-        if not isinstance(committed_state, dict) or committed_state != checkpoint:
-            raise DirectorLedEngineError(
-                "committed Director state differs from the supplied continuation state"
-            )
-        state = DirectorLedState.from_json(checkpoint)
-        if str(continuation_action or "") != state.phase:
-            raise DirectorLedEngineError(
-                "continuation action does not match Director-led state phase"
-            )
-        problem_path = workspace.path(workspace.work_ref("input/problem.md"))
-        problem = Problem(
-            problem_id=workspace.problem_id, text="", source=str(problem_path)
-        )
+            return run_proof(self, ws, checkpoint)
+
         try:
-            problem = Problem(
-                problem_id=workspace.problem_id,
-                text=problem_path.read_text(encoding="utf-8"),
-                source=str(problem_path),
-            )
+            text = problem_path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             return finalize_engine_failure(
-                workspace,
-                problem,
-                profiler,
+                ws,
+                Problem(ws.problem_id, "", str(problem_path)),
+                profile=self.config.profile,
                 error=exc,
                 publish_terminal=self.publish_terminal,
             )
         return run_research_turn(
-            workspace,
-            problem,
-            profiler,
-            state,
+            ws,
+            Problem(ws.problem_id, text, str(problem_path)),
+            checkpoint,
             self._build_director_led_engine,
+            policy=policy,
+            profile=self.config.profile,
             finalize=finalize,
             publish_terminal=self.publish_terminal,
         )
@@ -519,43 +324,30 @@ class DirectorHarness:
         ws: RunWorkspace,
         *,
         target_contract_id: str,
+        max_proof_states: int,
+        policy: dict[str, Any],
     ) -> DirectorLedEngine:
         llm = self.models.core
         survey_llm = self.models.survey
-        max_proof_states = json.loads(
-            ws.path(work_ref(ws.root, "state/director_state.json")).read_text(
-                encoding="utf-8"
-            )
-        )["max_proof_states"]
-        policy = json.loads(
-            ws.path(ws.work_ref("state/research_execution_policy.json")).read_text()
-        )
+        if policy.get("max_parallel_agents") != self.config.max_parallel_agents:
+            policy["max_parallel_agents"] = self.config.max_parallel_agents
+            ws.write_json(ws.work_ref("state/research_execution_policy.json"), policy)
 
-        policy["max_parallel_agents"] = self.config.max_parallel_agents
-        ws.write_json(ws.work_ref("state/research_execution_policy.json"), policy)
-
-        def director(**kwargs: Any) -> Any:
-            number = int(kwargs["round_index"])
-            refill = kwargs.get("refill_stage")
+        def director(*, round_index, refill_stage="", refill_capacity=self.config.max_parallel_agents, **task):
             result = run_global_director(
                 llm=self.models.director,
-                max_parallel_agents=kwargs.get("refill_capacity", self.config.max_parallel_agents),
-                refill=bool(refill),
+                max_parallel_agents=refill_capacity,
+                refill=bool(refill_stage),
                 workdir=ws.root,
                 target_contract_id=target_contract_id,
-                input_refs=kwargs.get("input_refs") or (),
-                decision_inputs=kwargs["decision_inputs"],
-                on_accept=kwargs["on_accept"],
-                control_context=str(kwargs.get("control_context") or ""),
                 survey_retrieval_enabled=bool(getattr(survey_llm, "web_search", False)),
-                proof_states_remaining=kwargs["proof_states_remaining"],
-                research_rounds_remaining=kwargs["research_rounds_remaining"],
+                **task,
                 host_metadata={
-                    "round_index": number, "agent_id": "director",
-                    "task_id": f"refill-{number:04d}" if refill else f"round-{number:04d}-director",
-                    **({"stage_ref": refill} if refill else {}),
+                    "round_index": round_index, "agent_id": "director",
+                    "task_id": f"refill-{round_index:04d}" if refill_stage else f"round-{round_index:04d}-director",
+                    **({"stage_ref": refill_stage} if refill_stage else {}),
                 },
-                call_name=f"refill_director_{number:04d}" if refill else f"global_research_director_{number:04d}",
+                call_name=f"refill_director_{round_index:04d}" if refill_stage else f"global_research_director_{round_index:04d}",
             )
             if isinstance(result, StructuredSemanticResult):
                 return result.payload
@@ -605,9 +397,7 @@ class DirectorHarness:
             raise ValueError("initialization failure has no owned checkpoint")
         attempt = len(state["failure_refs"]) + 1
         ref = ws.work_ref(f"state/setup_attempts/failure-{attempt:04d}.json")
-        ws.write_json(
-            ref, {"reason_code": reason_code, "phase": state["phase"], "detail": detail}
-        )
+        ws.write_json(ref, {"reason_code": reason_code, "phase": state["phase"], "detail": detail})
         state["failure_refs"].append(ref)
         state["last_failure_ref"] = ref
         save_setup(ws.root, state)
@@ -666,94 +456,50 @@ class DirectorHarness:
             final_report_file=ws.path(report_ref),
         )
 
-    def prepare(
-        self,
-        ws: RunWorkspace,
-        problem: Problem,
-        *,
-        request: str,
-        research_context: dict[str, Any] | None = None,
-        source_turn_id: str = "",
-    ) -> dict[str, Any]:
-        ws.write_text(ws.work_ref("input/request.md"), request)
-        ws.write_text(
-            ws.work_ref("input/problem.md"), canonical_problem_text(problem.text)
-        )
-        return self._prepare_setup(
-            ws,
-            problem,
-            research_context=research_context,
-            source_turn_id=source_turn_id,
-        )
 
-
-def prepare_agent_environments(workdir: Path, *, mode: str | None) -> None:
-    from pace.agents import (
-        auditor,
-        finding_verifier,
-        framer,
-        kernel,
-        orientation,
-        paper_writer,
-        planner,
-        prover,
-        report_writer,
-        reporter,
-        research,
-        survey,
-        web_reporter,
-    )
+def prepare_agent_environments(workdir: Path, *, mode: str) -> None:
+    from pace.agents import auditor, finding_verifier, framer, kernel, reporter, web_reporter
+    from pace.agents.prompt_composer import specialist_instructions
+    from pace.contracts.research.director_protocol import SPECIALIST_ROLES
+    from pace.runtime.prompts import standard_workflow
     from pace.agents.director import agent as director
     from pace.runtime.agent_environment import prepare_role_environment
 
     resources = prompt_root(workdir)
-    ordinary = (
-        ("DIRECTOR_LED_FRAMER", framer),
-        ("PLANNER", planner),
-        ("SURVEY", survey),
-        ("RESEARCH", research),
-        ("WHOLE_PROVER", prover),
+    for agent, role in SPECIALIST_ROLES.items():
+        if mode == "proof" and agent not in {"survey", "prover"}:
+            continue
+        if agent == "planner" and research_graph_mode(workdir, snapshot_only=True) == "methods":
+            continue
+        if agent == "framer":
+            instructions = framer.build_instructions(workdir=workdir, resources=resources)
+        else:
+            guides = not (agent == "research" and standard_workflow(workdir)
+                          or agent == "survey" and mode == "proof")
+            role_ref = f"{agent}/role.md"
+            if agent == "prover":
+                role_ref = "prover/direct.md" if mode == "proof" else "prover/research.md"
+            instructions = specialist_instructions(
+                workdir=workdir, role=role, resources=resources, role_ref=role_ref,
+                shared=mode == "research", guides=guides,
+            )
+        prepare_role_environment(workdir, role, instructions=instructions)
+    for role, module in (
         ("PROOF_CONTRACT_AUDITOR", auditor),
         ("MATH_VERIFIER_KERNEL", kernel),
         ("FINDING_VERIFIER", finding_verifier),
-        ("RESEARCH_REPORTER", reporter),
         ("WEB_REPORTER", web_reporter),
-    )
-    for role, module in ordinary:
-        if role == "PLANNER" and research_graph_mode(workdir, snapshot_only=True) == "methods":
+        ("GLOBAL_RESEARCH_DIRECTOR", director),
+    ):
+        if mode == "proof" and module in (director, finding_verifier):
             continue
         prepare_role_environment(
             workdir,
             role,
-            instructions=module.build_instructions(
-                workdir=workdir, resources=resources, mode=mode
-            ),
+            instructions=module.build_instructions(workdir=workdir, resources=resources),
         )
     prepare_role_environment(
         workdir,
-        "GLOBAL_RESEARCH_DIRECTOR",
-        instructions=director.build_instructions(workdir=workdir, resources=resources),
+        "RESEARCH_REPORTER",
+        instructions=reporter.build_instructions(workdir=workdir, resources=resources, mode=mode),
     )
-    for stage, role in (
-        ("extraction", "PROBLEM_ORIENTATION_EXTRACTOR"),
-        ("assessment", "PROBLEM_RESEARCH_DECISION"),
-    ):
-        prepare_role_environment(
-            workdir,
-            role,
-            instructions=orientation.build_instructions(
-                workdir=workdir, resources=resources, stage=stage
-            ),
-        )
-    for module, prefix in (
-        (report_writer, "RESEARCH_REPORT"),
-        (paper_writer, "THEORY_PAPER"),
-    ):
-        for outline in (True, False):
-            prepare_role_environment(
-                workdir,
-                prefix + ("_OUTLINE" if outline else "_WRITER"),
-                instructions=module.build_instructions(
-                    workdir=workdir, resources=resources, outline=outline
-                ),
-            )

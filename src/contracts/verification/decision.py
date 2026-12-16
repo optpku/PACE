@@ -4,12 +4,7 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 from pace.contracts.research.memory import digest
-from pace.runtime.json_values import (
-    as_dict as _as_dict,
-)
-from pace.runtime.json_values import (
-    one_or_many_dict_rows as _rows,
-)
+from pace.runtime.json_values import as_dict as _as_dict, dict_rows
 
 COMPACT_KERNEL_VERSION = "math_verifier_kernel/v18"
 
@@ -47,20 +42,6 @@ def _has_evidence_content(value: Any) -> bool:
     return value is not None
 
 
-def kernel_publication_eligible(kernel: Mapping[str, Any]) -> bool:
-    """Read the Kernel's explicit approval and the minimum publication inputs."""
-
-    return (
-        str(kernel.get("stage_status") or "").upper() == "PASS"
-        and kernel.get("publication_eligible") is True
-        and not missing_kernel_evidence(kernel)
-        and not any(
-            kernel.get(field)
-            for field in ("canonical_blocker", "canonical_blockers", "fatal_blockers")
-        )
-    )
-
-
 def requires_scope_repair(auditor: Mapping[str, Any]) -> bool:
     """An explicit, evidenced coverage failure can be returned to the author."""
     violations = auditor.get("blocking_violations")
@@ -80,19 +61,19 @@ def requires_scope_repair(auditor: Mapping[str, Any]) -> bool:
     )
 
 
-def decide_final_result(
-    *, auditor: dict[str, Any], kernel: dict[str, Any]
-) -> dict[str, Any]:
+def decide_final_result(*, auditor: dict[str, Any], kernel: dict[str, Any]) -> dict[str, Any]:
     """Combine explicit verdicts without rewriting either mathematical report."""
 
     audit_status = str(auditor.get("contract_status") or "").upper()
     kernel_status = str(kernel.get("stage_status") or "").upper()
+    compact = kernel.get("schema_version") == COMPACT_KERNEL_VERSION
     interface_failures = []
-    for stage, report, field, allowed, blocker_fields in (
+    for stage, report, field, status, allowed, blocker_fields in (
         (
             "ProofContractAuditor",
             auditor,
             "contract_status",
+            audit_status,
             {"PASS", "FAIL"},
             ("blocking_violations", "canonical_blockers"),
         ),
@@ -100,11 +81,11 @@ def decide_final_result(
             "MathVerifierKernel",
             kernel,
             "stage_status",
+            kernel_status,
             {"PASS", "MATH_FAIL"},
             ("canonical_blocker", "canonical_blockers", "fatal_blockers"),
         ),
     ):
-        status = str(report.get(field) or "").upper()
         failure = {}
         if (
             field == "stage_status"
@@ -123,22 +104,19 @@ def decide_final_result(
             }
         elif (
             field == "stage_status"
-            and kernel.get("schema_version") == COMPACT_KERNEL_VERSION
+            and compact
             and (problems := validate_compact_kernel(kernel))
         ):
             failure = {"reason": problems[0]["reason_code"], "diagnostics": problems}
         elif status == "PASS" and any(report.get(name) for name in blocker_fields):
             failure = {"reason": "verifier_report_inconsistent", "status_field": field}
         elif field == "stage_status" and status == "PASS":
-            missing = missing_kernel_evidence(kernel)
+            missing = [] if compact else missing_kernel_evidence(kernel)
             if missing:
                 failure = {
                     "reason": "kernel_publication_evidence_missing",
                     "diagnostics": [
-                        {
-                            "reason_code": "kernel_publication_evidence_missing",
-                            "missing": missing,
-                        }
+                        {"reason_code": "kernel_publication_evidence_missing", "missing": missing}
                     ],
                 }
             elif kernel.get("publication_eligible") is not True:
@@ -156,22 +134,14 @@ def decide_final_result(
     # supplied row as written; the report refs also retain unstructured evidence.
     blockers = []
     if kernel_status == "MATH_FAIL":
-        blockers.extend(
-            _rows(kernel.get("canonical_blocker"))
-            + _rows(kernel.get("canonical_blockers"))
-            + _rows(kernel.get("fatal_blockers"))
-        )
+        for name in ("canonical_blocker", "canonical_blockers", "fatal_blockers"):
+            blockers.extend(dict_rows(kernel.get(name), allow_single=True))
     if audit_status == "FAIL":
-        blockers.extend(
-            _rows(auditor.get("canonical_blockers"))
-            + _rows(auditor.get("blocking_violations"))
-        )
+        for name in ("canonical_blockers", "blocking_violations"):
+            blockers.extend(dict_rows(auditor.get(name), allow_single=True))
     mathematical_failure = audit_status == "FAIL" or kernel_status == "MATH_FAIL"
-    passed = (
-        audit_status == "PASS"
-        and kernel_publication_eligible(kernel)
-        and not interface_failures
-    )
+    # The stage checks above already enforced evidence, consistency and publication.
+    passed = audit_status == kernel_status == "PASS" and not interface_failures
     if passed:
         owner = ""
         mathematical_status = "VERIFIED"
@@ -198,15 +168,13 @@ def decide_final_result(
     return result
 
 
-def verified_relations(
-    kernel: dict[str, Any], *, proof_id: str
-) -> list[dict[str, Any]]:
+def verified_relations(kernel: dict[str, Any], *, proof_id: str) -> list[dict[str, Any]]:
     # Relation bodies are Kernel-owned evidence.  The loop only needs to know
     # which rows the Kernel marked PASS; it must not require statement text,
     # proof spans, source status, or a closed dependency graph here.
     compact = kernel.get("schema_version") == COMPACT_KERNEL_VERSION
     rows = []
-    for row in _rows(kernel.get("relation_checks")):
+    for row in dict_rows(kernel.get("relation_checks"), allow_single=True):
         if str(row.get("status") or "").upper() != "PASS":
             continue
         if compact:
@@ -289,9 +257,7 @@ def validate_compact_kernel(
         for key in missing
     ]
     if report.get("stage_status") == "PASS":
-        errors.extend(
-            validate_publication(report, current_finding_refs=current_finding_refs)
-        )
+        errors.extend(validate_publication(report, current_finding_refs=current_finding_refs))
         if report.get("publication_eligible") is not True:
             errors.append(
                 {
@@ -303,10 +269,7 @@ def validate_compact_kernel(
         "action"
     ) in {"CREATE", "UPDATE"}:
         errors.append(
-            {
-                "json_pointer": "/publication",
-                "reason_code": "failed_candidate_cannot_publish",
-            }
+            {"json_pointer": "/publication", "reason_code": "failed_candidate_cannot_publish"}
         )
     if "relation_checks" in report:
         relations = report["relation_checks"]
@@ -337,9 +300,7 @@ def _invalid_relation_fields(row: dict[str, Any]) -> list[str]:
     def nonblank(value):
         return isinstance(value, str) and bool(value.strip())
 
-    invalid = [
-        field for field in ("statement", "conditions") if not nonblank(row.get(field))
-    ]
+    invalid = [field for field in ("statement", "conditions") if not nonblank(row.get(field))]
     for field in ("supports", "allowed_success_contract_components"):
         values = row.get(field)
         if not isinstance(values, list) or not values or not all(map(nonblank, values)):

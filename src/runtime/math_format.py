@@ -7,7 +7,7 @@ source text. In particular, prose and code spelling out TeX commands are valid.
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -17,9 +17,6 @@ class MathFormatIssue:
     line: int
     column: int
     token: str
-
-    def as_dict(self) -> dict:
-        return asdict(self)
 
 
 def _blank(text: str) -> str:

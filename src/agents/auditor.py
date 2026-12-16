@@ -1,19 +1,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from pace.agents.prompt_composer import render_role_task
-from pace.agents.roles import SemanticRoleSpec, run_semantic_role
+from pace.agents.prompt_composer import render_role_task, review_file_list
 from pace.artifacts.workspace import is_rci_critic_material, work_ref
 from pace.runtime.prompts import standard_workflow, standard_research
 from pace.runtime.json_values import as_dict as _as_dict
 from pace.runtime.semantic import (
+    SemanticCallSpec,
     SemanticInterfaceFailure,
     SemanticRepresentationFailure,
-    representation_failure_payload,
+    failure_payload,
     semantic_call,
 )
 
@@ -61,20 +60,18 @@ def run_proof_contract_auditor(
         return {**values, "contract_status": "PASS" if coverage in {"COMPLETE", "PERMITTED_PARTIAL"} else "FAIL",
                 "target_complete": coverage == "COMPLETE"}
 
-    result = run_semantic_role(
+    result = semantic_call(
         llm,
-        build_proof_contract_auditor_prompt(
-            artifact_refs=artifact_refs, workdir=workdir
-        ),
+        build_proof_contract_auditor_prompt(artifact_refs=artifact_refs, workdir=workdir),
         workdir=workdir,
         call_name=call_name,
         input_refs=input_refs,
-        semantic_call_fn=semantic_call,
-        role=replace(
-            _PROOF_CONTRACT_AUDITOR_ROLE,
+        spec=SemanticCallSpec(
+            role="proof_contract_auditor",
+            semantic_schema=research_audit_schema() if lean else proof_contract_auditor_output_schema(),
+            host_schema_version=SCHEMA_VERSION,
+            authority="ProofContractAuditor",
             on_accept=(lambda payload: on_accept(recorded_verdict(payload))) if on_accept else None,
-            schema=research_audit_schema
-            if lean else proof_contract_auditor_output_schema,
         ),
         host_metadata={
             **metadata,
@@ -93,19 +90,13 @@ def run_proof_contract_auditor(
     if isinstance(result, SemanticInterfaceFailure):
         return {
             "contract_status": "VERIFIER_ERROR",
-            "interface_failure": {
-                "host": result.host,
-                "diagnostics": list(result.diagnostics),
-            },
+            "interface_failure": {"host": result.host, "diagnostics": list(result.diagnostics)},
         }
     if isinstance(result, SemanticRepresentationFailure):
         return {
             "contract_status": "VERIFIER_ERROR",
             "reported_output": result.payload,
-            "semantic_failure": representation_failure_payload(
-                result,
-                stage="PROOF_CONTRACT_AUDITOR",
-            ),
+            "semantic_failure": failure_payload(result, stage="PROOF_CONTRACT_AUDITOR"),
         }
     return recorded_verdict(result.payload)
 
@@ -117,7 +108,6 @@ def attach_proof_contract_audit_metadata(
     proof_ref: str,
     target_contract_id: str,
     literal_target: str = "",
-    target_identity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Attach candidate identity without rewriting the Auditor's evidence."""
 
@@ -145,80 +135,41 @@ def attach_proof_contract_audit_metadata(
             "proof contract audit metadata requires non-empty bindings: "
             + ", ".join(missing_bindings)
         )
-    semantic_identity = _as_dict(target_identity) or _as_dict(
-        raw.get("target_identity")
-    )
     raw.update(
         {
             "schema_version": SCHEMA_VERSION,
             "literal_target": str(literal_target or raw.get("literal_target") or ""),
             "target_identity": {
-                **semantic_identity,
+                **_as_dict(raw.get("target_identity")),
                 "target_contract_id": current_target_contract_id,
                 "proof_id": current_proof_id,
             },
-            "artifact_identity": {
-                "proof_id": current_proof_id,
-                "proof_ref": current_proof_ref,
-            },
+            "artifact_identity": {"proof_id": current_proof_id, "proof_ref": current_proof_ref},
             "authority": "ProofContractAuditor",
         }
     )
     return raw
 
 
-def build_proof_contract_auditor_prompt(
-    *, artifact_refs: dict[str, str], workdir: Path
-) -> str:
+def build_proof_contract_auditor_prompt(*, artifact_refs: dict[str, str], workdir: Path) -> str:
     lean = standard_research(workdir)
     files = [
-        (
-            "read completely: literal problem",
-            artifact_refs.get("problem_file", work_ref(workdir, "input/problem.md")),
-        ),
-        (
-            "target contract",
-            artifact_refs.get(
-                "target_contract_file", work_ref(workdir, "input/target_contract.json")
-            ),
-        ),
-        ("problem orientation", artifact_refs.get("problem_brief_file", "")),
-        (
-            "locate the claimed result, assumptions and target coverage"
-            if standard_workflow(workdir)
-            else "read completely: current proof",
-            artifact_refs.get("proof_file", ""),
-        ),
         (
             "current source authority bundle",
             artifact_refs.get("source_file", "" if lean else "memory/plan_source_bundle.json"),
         ),
         ("on-demand Plan context", artifact_refs.get("plan_file", "")),
         ("coverage question referred by the Kernel", artifact_refs.get("scope_question_file", "")),
-        (
-            "current verified mathematical progress",
-            artifact_refs.get("verified_progress_file", ""),
-        ),
+        ("current verified mathematical progress", artifact_refs.get("verified_progress_file", ""),),
         ("dependency index with on-demand originals and scope-specific receipts", artifact_refs.get("dependency_manifest", "")),
     ]
-    files.extend(
-        ("on-demand mathematical context (not verified authority)", ref)
-        for name, ref in artifact_refs.items()
-        if name.startswith("search_context_")
-    )
-    unique_files = {}
-    for purpose, path in files:
-        if path:
-            if lean and is_rci_critic_material(path):
-                continue
-            if lean and path not in {artifact_refs.get(key) for key in ("problem_file", "target_contract_file", "proof_file", "scope_question_file")}:
-                purpose = "on demand: " + purpose.removeprefix("on-demand ")
-            unique_files.setdefault(path, purpose)
-    file_lines = "\n".join(
-        f"- {purpose}: `{path}`" for path, purpose in unique_files.items()
+    file_lines = review_file_list(
+        workdir, artifact_refs, files, on_demand=lean,
+        proof_label="locate the claimed result, assumptions and target coverage"
+        if standard_workflow(workdir) else "read completely: current proof",
     )
     return render_role_task(
-        "auditor/research.md" if standard_research(workdir) else "auditor/role.md",
+        "auditor/research.md" if lean else "auditor/role.md",
         workdir=workdir,
         artifact_refs=file_lines,
     )
@@ -254,17 +205,7 @@ def research_audit_schema():
     }, required=("coverage", "answer_mode"))
 
 
-_PROOF_CONTRACT_AUDITOR_ROLE = SemanticRoleSpec(
-    role="proof_contract_auditor",
-    schema=proof_contract_auditor_output_schema,
-    host_schema_version=SCHEMA_VERSION,
-    authority="ProofContractAuditor",
-)
-
-
-def build_instructions(
-    *, workdir: Path, resources: Path, mode: str | None = None
-) -> str:
+def build_instructions(*, workdir: Path, resources: Path) -> str:
     from pace.agents.prompt_composer import compose_instructions
 
     return compose_instructions(

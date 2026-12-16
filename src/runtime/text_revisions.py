@@ -26,9 +26,7 @@ def _heading_section(text: str, heading: str) -> tuple[int, int]:
         raise ValueError("revision heading is missing or ambiguous")
     index = matches[0]
     _, level, start = headings[index]
-    end = next(
-        (pos for _, size, pos in headings[index + 1 :] if size <= level), len(text)
-    )
+    end = next((pos for _, size, pos in headings[index + 1 :] if size <= level), len(text))
     return start, end
 
 

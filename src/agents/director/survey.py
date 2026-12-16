@@ -10,13 +10,22 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from pace.artifacts.workspace import RunWorkspace
+from pace.artifacts.workspace import RunWorkspace, write_json_atomic
 from pace.runtime.sources import acquire_source
 
 
-def process_survey_sources(
-    *, workdir: Path, report_ref: str, allow_network: bool
-) -> tuple[str, ...]:
+def complete_survey_sources(root: Path, output: str, result_ref: str, result: dict) -> None:
+    """Attach acquired sources to the committed handoff without recalling Survey."""
+    from pace.agents.director.rounds import _unique_strings
+
+    sources = process_survey_sources(
+        workdir=root, report_ref=output, allow_network=result.get("external_retrieval_enabled") is True,
+    )
+    result["published_refs"] = list(_unique_strings((*result.get("published_refs", ()), *sources)))
+    write_json_atomic(root / result_ref, result)
+
+
+def process_survey_sources(*, workdir: Path, report_ref: str, allow_network: bool) -> tuple[str, ...]:
     """Process explicit file/URL requests; mathematical source claims stay opaque."""
 
     root = Path(workdir).resolve()
@@ -65,9 +74,7 @@ def process_survey_sources(
                         local_ref = path.relative_to(root).as_posix()
                         refs.append(local_ref)
                         break
-                    record["diagnostics"].append(
-                        {"reason_code": "source_file_missing", "ref": ref}
-                    )
+                    record["diagnostics"].append({"reason_code": "source_file_missing", "ref": ref})
                 urls = _source_urls(item)
                 if local_ref:
                     origins = [(local_ref, True)]
@@ -91,9 +98,7 @@ def process_survey_sources(
                             sources / f"item_{number:04d}" / f"file_{index:02d}",
                             origin=origin,
                             local=local,
-                            text_index=bool(
-                                local_ref and item.get("text_index_ref") == local_ref
-                            ),
+                            text_index=bool(local_ref and item.get("text_index_ref") == local_ref),
                         )
                         record["files"].append(file)
                     except (
@@ -115,9 +120,7 @@ def process_survey_sources(
                 record["literal_locations"] = [
                     excerpt
                     for file in record["files"]
-                    for excerpt in _literal_locations(
-                        root, file, str(item.get("source_locator") or "")
-                    )
+                    for excerpt in _literal_locations(root, file, str(item.get("source_locator") or ""))
                 ]
                 if item.get("source_locator") and not record["literal_locations"]:
                     record["diagnostics"].append(
@@ -180,9 +183,7 @@ def _literal_locations(root, file, locator):
         path = root / ref
         if named:
             name = named.group(1)
-            if not (
-                ref.endswith("/" + name) or Path(file["artifact_ref"]).name == name
-            ):
+            if not (ref.endswith("/" + name) or Path(file["artifact_ref"]).name == name):
                 continue
         text = path.read_text(encoding="utf-8")
         if pages and (file["format"] == "PDF" or "\f" in text):

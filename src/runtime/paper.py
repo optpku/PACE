@@ -86,9 +86,7 @@ def build_paper(directory: Path, *, workdir: Path | None = None) -> dict[str, An
     previous_log = _log_identity(source_log)
 
     try:
-        with TemporaryDirectory(
-            prefix="paper-build-", dir=directory.parent
-        ) as temporary:
+        with TemporaryDirectory(prefix="paper-build-", dir=directory.parent) as temporary:
             build = Path(temporary)
             command = [
                 "latexmk",
@@ -101,9 +99,7 @@ def build_paper(directory: Path, *, workdir: Path | None = None) -> dict[str, An
                 "main.tex",
             ]
             log = "$ " + " ".join(command) + "\n"
-            with TemporaryFile(
-                mode="w+", encoding="utf-8", errors="replace", dir=build
-            ) as output:
+            with TemporaryFile(mode="w+", encoding="utf-8", errors="replace", dir=build) as output:
                 try:
                     compiled = run_owned_process(
                         command,

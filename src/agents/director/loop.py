@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,23 +11,17 @@ from pace.agents.director.executor import AssignmentExecutor
 from pace.agents.director.rounds import (
     _coerce_decision,
     _coerce_persisted_decision,
-    _invoke,
     _read_json,
     _unique_strings,
-    _validate_assignment,
     _validate_verification_checkpoint,
 )
 from pace.agents.director.state import (
-    DIRECTOR_LED_ASSIGNMENT_SCHEMA_VERSION,
-    DIRECTOR_LED_ROUND_SCHEMA_VERSION,
     DirectorBudgetExhausted,
     DirectorLedEngineError,
     DirectorLedRunResult,
     DirectorLedState,
 )
-from pace.artifacts.context import (
-    snapshot_verified_progress,
-)
+from pace.artifacts.context import snapshot_verified_progress
 from pace.artifacts.delivery_pause import (
     DeliveryPaused,
     clear_delivery_pause,
@@ -42,10 +34,8 @@ from pace.artifacts.results import (
     committed_finding_refs,
     committed_round_reading_refs,
 )
-from pace.artifacts.workspace import (
-    _write_json_atomic as _write_json,
-)
-from pace.artifacts.workspace import path_has_symlink_component, work_ref
+from pace.artifacts.workspace import _write_json_atomic as _write_json
+from pace.artifacts.workspace import path_has_symlink_component
 from pace.contracts.research.director_protocol import (
     DIRECTOR_PROTOCOL_SCHEMA_VERSION,
     DISPATCHABLE_AGENT_IDS,
@@ -77,7 +67,6 @@ class DirectorLedEngine(AssignmentExecutor):
         max_rounds: int | None = None,
         max_parallel_agents: int = 2,
         verifier: Callable[..., Any] | None = None,
-        on_round_committed: Callable[..., Any] | None = None,
         reporter: Callable[[str], Any] | None = None,
         review_findings: Callable[..., bool] | None = None,
         commit_memory: Callable[..., Any] | None = None,
@@ -100,70 +89,54 @@ class DirectorLedEngine(AssignmentExecutor):
             raise ValueError("max_proof_states must be positive")
         if max_rounds is not None and (type(max_rounds) is not int or max_rounds < 1):
             raise ValueError("max_rounds must be a positive integer")
-        super().__init__(
-            workdir=workdir,
-            composer=composer,
-            specialists=specialists,
-            target_contract_id=target_contract_id,
-            verifier=verifier,
-            max_rounds=max_rounds,
-            reporter=reporter,
-            commit_memory=commit_memory,
-        )
         if type(max_parallel_agents) is not int or max_parallel_agents < 1:
             raise ValueError("max_parallel_agents must be a positive integer")
+        super().__init__(
+            workdir=workdir, composer=composer, specialists=specialists, target_contract_id=target_contract_id,
+            verifier=verifier, max_rounds=max_rounds, reporter=reporter, commit_memory=commit_memory,
+        )
         self.max_parallel_agents = max_parallel_agents
         self.director = director
         self.max_proof_states = max_proof_states
-        self.on_round_committed = on_round_committed
         self.review_findings = review_findings
         self.commit_results_callback = commit_results
 
-    def run(
-        self,
-        *,
-        control_context: str = "",
-        resume: bool = False,
-    ) -> DirectorLedRunResult:
-        """Run until a verdict, STOP, an applicable budget, or a Host interface failure.
+    def run(self, *, control_context: str = "") -> DirectorLedRunResult:
+        """Start a new research loop without overwriting a saved assignment."""
+        if self.state_path.is_file():
+            raise DirectorLedEngineError(
+                "Director-led state already exists; use resume() for continuation"
+            )
+        state = DirectorLedState(
+            target_contract_id=self.target_contract_id,
+            round_index=0,
+            max_proof_states=self.max_proof_states,
+            phase="DIRECTOR",
+        )
+        self._persist_state(state)
+        return self._advance(state, control_context, recovering=False)
 
-        ``resume=True`` opens the explicit state file.  No directory scan is
-        used to infer progress.  A pending dispatch is resumed from its
-        persisted directive and Composer output, which avoids asking the
-        Director to make a different decision after a process interruption.
-        """
-
-        if resume:
-            state = self._load_state()
-            # The committed state is the authority on resume.  An explicitly
-            # supplied engine target may confirm that identity, but it may not
-            # fill an absent state target (that would rebind a checkpoint to a
-            # caller-owned value).  Omitting the constructor target remains
-            # valid when the state already carries one.
-            if self.target_contract_id and not state.target_contract_id:
+    def resume(self, *, control_context: str = "") -> DirectorLedRunResult:
+        """Resume the exact saved phase after checking the target and completed work."""
+        state = self._load_state()
+        if self.target_contract_id:
+            if not state.target_contract_id:
                 raise DirectorLedEngineError(
                     "committed Director-led state has no target contract identity"
                 )
-            if (
-                state.target_contract_id
-                and self.target_contract_id
-                and state.target_contract_id != self.target_contract_id
-            ):
+            if state.target_contract_id != self.target_contract_id:
                 raise DirectorLedEngineError(
                     "target contract differs from committed Director-led state"
                 )
-            for ref in state.completed_result_refs:
-                self._require_run_local_file_ref(ref, field="completed_result_ref")
-        else:
-            state = self._new_state()
-        if not resume and (state.round_index or self.state_path.is_file()):
-            raise DirectorLedEngineError(
-                "Director-led state already exists; use resume=True for continuation"
-            )
-        self._persist_state(state)
-        if resume and (
-            state.phase in {"FINALIZE", "STOPPED"}
-            or (state.phase == "DIRECTOR" and state.round_index > 0)
+        for ref in state.completed_result_refs:
+            self._require_run_local_file_ref(ref, field="completed_result_ref")
+        return self._advance(state, control_context, recovering=True)
+
+    def _advance(
+        self, state: DirectorLedState, control_context: str, *, recovering: bool
+    ) -> DirectorLedRunResult:
+        if state.phase in {"FINALIZE", "STOPPED"} or (
+            state.phase == "DIRECTOR" and state.round_index > 0
         ):
             # The process may have stopped after the parent checkpoint, before
             # evidence review. Finish it before the Director can choose again.
@@ -173,51 +146,23 @@ class DirectorLedEngine(AssignmentExecutor):
                 trigger=paused.get("trigger") or "recovery-findings",
                 retry_errors=True,
             )
-        elif self.commit_progress:
+        elif recovering and state.completed_result_refs and self.commit_memory_callback is not None:
             # Pending assignments and VERIFY resume their own frozen transaction.
-            # In particular, do not review a Prover draft before the whole verdict.
-            if self.commit_memory_callback is not None:
-                self.commit_memory_callback(
-                    workdir=self.workdir, result_refs=state.completed_result_refs
-                )
+            self.commit_memory_callback(workdir=self.workdir, result_refs=state.completed_result_refs)
 
         if state.phase in {"STOPPED", "FINALIZE", "FAILED"}:
-            return self._result(state)
-        if state.phase == "PENDING_BATCH":
-            from pace.runtime.research_batch import run_batch
+            return DirectorLedRunResult(state, self.state_ref)
+        if state.phase in {"PENDING_BATCH", "PENDING_SPECIALIST", "VERIFY"}:
+            batch = state.phase == "PENDING_BATCH"
+            suffix = "-verification" if state.phase == "VERIFY" else ""
+            if batch:
+                from pace.runtime.research_batch import run_batch
 
-            state = run_batch(self, state, control_context=control_context)
-            self._publish_committed_round(
-                state, trigger_id=f"batch-{state.round_index:04d}", retry_errors=True
-            )
-        if state.phase == "VERIFY":
-            if self.verifier is None:
-                state = self._fail_round(
-                    state,
-                    state.round_index,
-                    "VERIFY",
-                    DirectorLedEngineError(
-                        "Prover candidate cannot be verified: verifier is not configured"
-                    ),
-                )
-                return self._result(state)
-            state = self._resume_verification(state, control_context=control_context)
-            self._publish_committed_round(
-                state,
-                trigger_id=f"round-{state.round_index:04d}-verification",
-                retry_errors=True,
-            )
-            if state.phase != "DIRECTOR":
-                return self._result(state)
-        if state.phase == "PENDING_SPECIALIST":
-            state = self._run_pending_specialist(
-                state,
-                control_context=control_context,
-                recovering=resume,
-            )
-            self._publish_committed_round(
-                state, trigger_id=f"round-{state.round_index:04d}", retry_errors=True
-            )
+                state = run_batch(self, state, control_context=control_context)
+            else:
+                state = self._run_assignment(state, control_context=control_context, recovering=True)
+            trigger = f"{'batch' if batch else 'round'}-{state.round_index:04d}{suffix}"
+            self._commit_round_evidence(state, trigger=trigger, retry_errors=True)
 
         while state.phase == "DIRECTOR":
             from pace.runtime.sessions import budget_exhausted
@@ -227,12 +172,10 @@ class DirectorLedEngine(AssignmentExecutor):
                 self._persist_state(state)
                 break
             reason = budget_exhausted(self.workdir)
-            if reason and resume:
+            if reason and recovering:
                 # Replay an accepted dispatch even if its Director call used the
                 # last allowance before the parent could commit the assignment.
-                next_decision = self._round_ref(
-                    state.round_index + 1, "director_decision.json"
-                )
+                next_decision = self._round_ref(state.round_index + 1, "director_decision.json")
                 if (self.workdir / next_decision).is_file():
                     reason = ""
             if self.max_rounds is not None and state.round_index >= self.max_rounds:
@@ -243,21 +186,15 @@ class DirectorLedEngine(AssignmentExecutor):
                 if state.round_index == 0:
                     self._commit_round_evidence(state, trigger="final-findings")
                 break
-            state = self._run_round(
-                state,
-                control_context=control_context,
-                recovering=resume,
-            )
-            self._publish_committed_round(
-                state, trigger_id=f"round-{state.round_index:04d}"
-            )
+            state = self._run_round(state, control_context=control_context, recovering=recovering)
+            self._commit_round_evidence(state, trigger=f"round-{state.round_index:04d}")
 
-        return self._result(state)
+        return DirectorLedRunResult(state, self.state_ref)
 
     def _finished_final_assembly(self, state: DirectorLedState) -> bool:
         if state.last_batch_result_ref or not state.last_specialist_result_ref or not state.last_directive_ref:
             return False
-        ref = self._require_round_local_file_ref(
+        ref = self._require_run_local_file_ref(
             state.last_directive_ref, field="last_directive_ref", round_index=state.round_index
         )
         return _read_json(self.workdir / ref).get("final_assembly") is True
@@ -270,10 +207,11 @@ class DirectorLedEngine(AssignmentExecutor):
         retry_errors: bool = False,
     ) -> None:
         """Make parent-committed evidence available to the next Director decision."""
-        if not self.commit_progress or state.phase == "FAILED":
+        if state.phase == "FAILED":
             return
         try:
-            self._publish_round_progress(state)
+            members = self._committed_round_members(state)
+            self._publish_round_progress(state, members)
             if state.terminal_result == "PASS" and not (
                 state.accepted_candidate_refs and state.stop_reason == "USER_REQUESTED_FINALIZATION"
             ):
@@ -289,11 +227,12 @@ class DirectorLedEngine(AssignmentExecutor):
                     retry_errors=retry_errors,
                 )
                 if not complete:
-                    raise DeliveryPaused(
-                        "Finding verification is incomplete; resume the saved task"
-                    )
+                    raise DeliveryPaused("Finding verification is incomplete; resume the saved task")
             if self.commit_results_callback is not None:
-                current_results = {member[1] for member in self._committed_round_members(state)}
+                current_results = (
+                    {member[1] for member in members}
+                    if state.accepted_candidate_refs else set()
+                )
                 self.commit_results_callback(
                     workdir=self.workdir,
                     completed_result_refs=state.completed_result_refs,
@@ -319,20 +258,12 @@ class DirectorLedEngine(AssignmentExecutor):
         """Return the authors and verdicts accepted by the latest parent checkpoint."""
         if state.stop_reason == "PROOF_STATE_BUDGET_EXHAUSTED":
             return []
-        members = [
-            (
-                state.round_index,
-                state.last_specialist_result_ref,
-                state.last_verification_ref,
-            )
-        ]
+        members = [(state.round_index, state.last_specialist_result_ref, state.last_verification_ref,)]
         if state.last_batch_result_ref:
             ref = self._require_run_local_file_ref(
                 state.last_batch_result_ref, field="last_batch_result_ref"
             )
-            check_binding(
-                self.workdir, {"ref": ref, "sha256": state.last_batch_result_sha256}
-            )
+            check_binding(self.workdir, {"ref": ref, "sha256": state.last_batch_result_sha256})
             batch = _read_json(self.workdir / ref)
             tasks = batch["tasks"]
             first = tasks[0]["round_index"]
@@ -342,9 +273,7 @@ class DirectorLedEngine(AssignmentExecutor):
                 or [t["round_index"] for t in tasks]
                 != list(range(first, batch["reserved_through_round"] + 1))
             ):
-                raise DirectorLedEngineError(
-                    "batch evidence differs from committed round"
-                )
+                raise DirectorLedEngineError("batch evidence differs from committed round")
             members = [
                 (t["round_index"], t["result_ref"], t["verification_ref"])
                 for t in tasks
@@ -356,27 +285,21 @@ class DirectorLedEngine(AssignmentExecutor):
                     raise DirectorLedEngineError("uncommitted author for verification")
                 continue
             if result_ref != self._round_ref(index, "agent_result.json"):
-                raise DirectorLedEngineError(
-                    "committed result belongs to another round"
-                )
+                raise DirectorLedEngineError("committed result belongs to another round")
             if verification_ref and verification_ref != self._round_ref(
                 index, "verification/verification.json"
             ):
-                raise DirectorLedEngineError(
-                    "committed verification belongs to another round"
-                )
+                raise DirectorLedEngineError("committed verification belongs to another round")
             committed.append((index, result_ref, verification_ref))
         return committed
 
-    def _publish_round_progress(self, state: DirectorLedState) -> None:
+    def _publish_round_progress(self, state: DirectorLedState, members) -> None:
         """Project notes and verified progress from the exact committed round or batch."""
-        results = []
         verdicts = []
         current = ""
-        for index, result_ref, verification_ref in self._committed_round_members(state):
-            results.append(result_ref)
+        for index, result_ref, verification_ref in members:
             if verification_ref:
-                path = self._require_round_local_file_ref(
+                path = self._require_run_local_file_ref(
                     verification_ref, field="verification_ref", round_index=index
                 )
                 verdict = _validate_verification_checkpoint(
@@ -390,58 +313,10 @@ class DirectorLedEngine(AssignmentExecutor):
         if self.commit_memory_callback is not None:
             self.commit_memory_callback(
                 workdir=self.workdir,
-                result_refs=tuple(
-                    dict.fromkeys((*state.completed_result_refs, *results))
-                ),
+                result_refs=state.completed_result_refs,
                 verification_values=verdicts,
                 current_progress_ref=current,
             )
-
-    def _publish_committed_round(
-        self,
-        state: DirectorLedState,
-        *,
-        trigger_id: str,
-        retry_errors: bool = False,
-    ) -> None:
-        """Complete the evidence handoff before notifying optional display consumers."""
-        self._commit_round_evidence(
-            state, trigger=trigger_id, retry_errors=retry_errors
-        )
-        if self.on_round_committed is None or int(state.round_index or 0) < 1:
-            return
-        try:
-            self.on_round_committed(
-                trigger_id=trigger_id,
-                round_index=state.round_index,
-                input_refs=_unique_strings(
-                    (
-                        *self._director_input_refs(state),
-                        *state.completed_result_refs,
-                    )
-                ),
-                completed_result_refs=state.completed_result_refs,
-                state=state,
-            )
-        except DeliveryPaused:
-            # The callback ran after a committed boundary. Pause without
-            # changing the mathematical state or consuming another dispatch.
-            raise
-        except Exception:  # noqa: BLE001 - reporting cannot alter proof flow
-            logger.warning("Round notification callback failed", exc_info=True)
-
-    def resume(self, *, control_context: str = "") -> DirectorLedRunResult:
-        """Resume from the explicit state file."""
-
-        return self.run(resume=True, control_context=control_context)
-
-    def _new_state(self) -> DirectorLedState:
-        return DirectorLedState(
-            target_contract_id=self.target_contract_id,
-            round_index=0,
-            max_proof_states=self.max_proof_states,
-            phase="DIRECTOR",
-        )
 
     def _run_round(
         self,
@@ -453,12 +328,13 @@ class DirectorLedEngine(AssignmentExecutor):
         round_index = state.round_index + 1
         round_dir = self.workdir / self.round_root / f"round{round_index}"
         saved_inputs = None
+        context = self._round_context(state, round_index, control_context)
         try:
             batch_path = round_dir / "batch.json"
             if recovering and batch_path.is_file():
                 from pace.runtime.research_batch import run_batch
 
-                self._require_round_local_file_ref(
+                self._require_run_local_file_ref(
                     self._round_ref(round_index, "batch.json"),
                     field="batch manifest",
                     round_index=round_index,
@@ -468,16 +344,12 @@ class DirectorLedEngine(AssignmentExecutor):
                     manifest["first_round"] != round_index
                     or manifest["input_snapshot"] != state.to_json()
                 ):
-                    raise DirectorLedEngineError(
-                        "batch reservation differs from the parent checkpoint"
-                    )
+                    raise DirectorLedEngineError("batch reservation differs from the parent checkpoint")
                 reserved = DirectorLedState.from_json(manifest["reserved_state"])
                 self._persist_state(reserved)
                 return run_batch(self, reserved, control_context=control_context)
             if path_has_symlink_component(self.workdir, round_dir):
-                raise NotADirectoryError(
-                    f"Director round path contains a symlink: {round_dir}"
-                )
+                raise NotADirectoryError(f"Director round path contains a symlink: {round_dir}")
             if round_dir.exists() or round_dir.is_symlink():
                 if not recovering:
                     # A fresh invocation must never reuse an existing round;
@@ -519,34 +391,16 @@ class DirectorLedEngine(AssignmentExecutor):
                 decision_path = round_dir / "director_decision.json"
                 assignment_path = round_dir / "assignment/task.json"
                 if decision_path.is_file() and not context_path.is_file():
-                    raise DirectorLedEngineError(
-                        "dispatch decision has no input snapshot"
-                    )
+                    raise DirectorLedEngineError("dispatch decision has no input snapshot")
                 if assignment_path.is_file() and not decision_path.is_file():
                     raise DirectorLedEngineError("dispatch assignment has no decision")
                 if context_path.is_file():
                     try:
                         persisted_context = _read_json(context_path)
-                    except (
-                        OSError,
-                        UnicodeError,
-                        json.JSONDecodeError,
-                        ValueError,
-                    ) as exc:
-                        raise DirectorLedEngineError(
-                            "uncommitted Director context is invalid"
-                        ) from exc
-                    expected_context = {
-                        "schema_version": DIRECTOR_LED_ROUND_SCHEMA_VERSION,
-                        "round_index": round_index,
-                        "target_contract_id": self.target_contract_id
-                        or state.target_contract_id,
-                        "completed_result_refs": list(state.completed_result_refs),
-                        "previous_verification_ref": state.last_verification_ref,
-                        "control_context": str(control_context or ""),
-                    }
+                    except (OSError, ValueError) as exc:
+                        raise DirectorLedEngineError("uncommitted Director context is invalid") from exc
                     saved_inputs = persisted_context.pop("decision_inputs", None)
-                    if persisted_context != expected_context:
+                    if persisted_context != context:
                         raise DirectorLedEngineError(
                             "uncommitted Director context differs from committed state"
                         )
@@ -557,32 +411,21 @@ class DirectorLedEngine(AssignmentExecutor):
             # checkpoint. Surface it through the same committed diagnostic
             # boundary as other Host failures instead of leaking an I/O error.
             return self._fail_round(state, round_index, "DIRECTOR", exc)
-        context = {
-            "schema_version": DIRECTOR_LED_ROUND_SCHEMA_VERSION,
-            "round_index": round_index,
-            "target_contract_id": self.target_contract_id or state.target_contract_id,
-            "completed_result_refs": list(state.completed_result_refs),
-            "previous_verification_ref": state.last_verification_ref,
-            "control_context": str(control_context or ""),
-        }
         context_ref = self._round_ref(round_index, "director_context.json")
         directive_ref = self._round_ref(round_index, "director_decision.json")
         proof_states_remaining = state.max_proof_states - state.proof_states_used
         research_rounds_remaining = (
             None if self.max_rounds is None else self.max_rounds - state.round_index
         )
+        director_progress = dict(
+            task_id=f"round-{round_index:04d}-director", stage="director", round_index=round_index,
+        )
         try:
             # Context, decision, and assignment are one Host-owned dispatch
             # transaction.  A write failure must become a committed round
             # diagnostic so the pipeline can still publish a terminal report.
             reuse_decision = recovering and (self.workdir / directive_ref).is_file()
-            publish_progress(
-                self.workdir,
-                task_id=f"round-{round_index:04d}-director",
-                stage="director",
-                status="started",
-                round_index=round_index,
-            )
+            publish_progress(self.workdir, **director_progress, status="started")
             snapshot_ref = self._round_ref(round_index, "progress_snapshot.json")
             if reuse_decision:
                 decision = _coerce_persisted_decision(
@@ -618,9 +461,7 @@ class DirectorLedEngine(AssignmentExecutor):
                     if not allowed.issuperset(
                         (*saved_inputs["required_refs"], *saved_inputs["archive_refs"])
                     ):
-                        raise DirectorLedEngineError(
-                            "saved Director input is no longer available"
-                        )
+                        raise DirectorLedEngineError("saved Director input is no longer available")
                     for key in inputs.keys() - {
                         "brief",
                         # A restored decision uses its own frozen view of prior reviews.
@@ -631,15 +472,14 @@ class DirectorLedEngine(AssignmentExecutor):
                         if key in {"routes", "has_math_handoff", "obligation_branches", "recent_math_refs"} and key not in saved_inputs:
                             continue  # Older pending calls retain their original request.
                         if inputs[key] != saved_inputs[key]:
-                            raise DirectorLedEngineError(
-                                f"saved Director input changed: {key}"
-                            )
+                            raise DirectorLedEngineError(f"saved Director input changed: {key}")
                     inputs = saved_inputs
+                assembly_needed = needs_assembly(inputs)
                 final_assembly = (
                     (proof_states_remaining == 0 or research_rounds_remaining == 1)
                     and "prover" in self.specialists
                     and self.verifier is not None
-                    and needs_assembly(inputs)
+                    and assembly_needed
                 )
                 context["decision_inputs"] = inputs
                 _write_json(self.workdir / context_ref, context)
@@ -656,7 +496,7 @@ class DirectorLedEngine(AssignmentExecutor):
                     budget = {
                         "proof_states_remaining": proof_states_remaining,
                         "research_rounds_remaining": research_rounds_remaining,
-                        "reserve_for_assembly": inputs.get("has_math_handoff", False) and needs_assembly(inputs),
+                        "reserve_for_assembly": inputs.get("has_math_handoff", False) and assembly_needed,
                     }
                     validate_director_stop(accepted, **budget)
                     budget_error = next(director_dispatch_budget_errors(accepted, **budget), None)
@@ -678,21 +518,11 @@ class DirectorLedEngine(AssignmentExecutor):
                 if final_assembly:
                     raw_decision = self._final_assembly_decision(inputs, state.completed_result_refs)
                 else:
-                    raw_decision = _invoke(
-                        self.director,
-                        {
-                            "workdir": self.workdir,
-                            "round_index": round_index,
-                            "target_contract_id": context["target_contract_id"],
-                            "input_refs": tuple(inputs["required_refs"]),
-                            "decision_inputs": inputs,
-                            "on_accept": save_decision,
-                            "completed_result_refs": state.completed_result_refs,
-                            "proof_states_remaining": proof_states_remaining,
-                            "research_rounds_remaining": research_rounds_remaining,
-                            "control_context": str(control_context or ""),
-                            "context": context,
-                        },
+                    raw_decision = self.director(
+                        round_index=round_index, decision_inputs=inputs, on_accept=save_decision,
+                        proof_states_remaining=proof_states_remaining,
+                        research_rounds_remaining=research_rounds_remaining,
+                        control_context=str(control_context or ""),
                     )
                 if (self.workdir / directive_ref).is_file():
                     decision = _coerce_persisted_decision(
@@ -719,19 +549,10 @@ class DirectorLedEngine(AssignmentExecutor):
             if decision.action is DirectorAction.DISPATCH:
                 snapshot_verified_progress(self.workdir, snapshot_ref=snapshot_ref)
             if decision.parallel_tasks:
-                from pace.runtime.research_batch import (
-                    reserve_batch,
-                    run_batch,
-                )
+                from pace.runtime.research_batch import reserve_batch, run_batch
 
                 state = reserve_batch(self, state, decision)
-                publish_progress(
-                    self.workdir,
-                    task_id=f"round-{round_index:04d}-director",
-                    stage="director",
-                    status="completed",
-                    round_index=round_index,
-                )
+                publish_progress(self.workdir, **director_progress, status="completed")
                 return run_batch(self, state, control_context=control_context)
             if decision.action is DirectorAction.STOP:
                 state = state.end_search(
@@ -741,87 +562,24 @@ class DirectorLedEngine(AssignmentExecutor):
                     last_batch_result_ref="", last_batch_result_sha256="",
                 )
                 self._persist_state(state)
-                publish_progress(self.workdir, task_id=f"round-{round_index:04d}-director",
-                                 stage="director", status="completed", round_index=round_index)
+                publish_progress(self.workdir, **director_progress, status="completed")
                 return state
             if decision.proof_state_cost > proof_states_remaining:
                 # A decision committed by an earlier release can bypass receipt validation.
                 raise DirectorBudgetExhausted("insufficient proof states for this dispatch")
-            assignment_ref = self._round_ref(round_index, "assignment/task.json")
-            output_ref = self._default_output_ref(decision.agent_id, round_index)
-            if recovering and (self.workdir / assignment_ref).is_file():
-                _validate_assignment(
-                    _read_json(self.workdir / assignment_ref),
-                    decision=decision,
-                    assignment_ref=assignment_ref,
-                    directive_ref=directive_ref,
-                    round_index=round_index,
-                    expected_output_ref=output_ref,
-                    expected_input_refs=self._assignment_input_refs(
-                        decision, round_index
-                    ),
-                )
-            _write_json(
-                self.workdir / assignment_ref,
-                {
-                    "schema_version": DIRECTOR_LED_ASSIGNMENT_SCHEMA_VERSION,
-                    "round_index": round_index,
-                    "agent_id": decision.agent_id,
-                    "prompt_brief": decision.prompt_brief,
-                    "input_refs": list(
-                        self._assignment_input_refs(decision, round_index)
-                    ),
-                    "output_ref": output_ref,
-                    "director_decision_ref": directive_ref,
-                    **self._context_binding(round_index),
-                },
-            )
-            state = replace(
-                state,
-                round_index=round_index,
+            state = self._commit_assignment(
+                state, decision, round_index, directive_ref, recovering=recovering,
                 proof_states_used=state.proof_states_used + decision.proof_state_cost,
-                phase="PENDING_SPECIALIST",
-                pending_dispatch_ref=directive_ref,
-                pending_prompt_ref="",
-                pending_assignment_ref=assignment_ref,
-                pending_verifier_request_ref="",
-                last_assignment_ref="",
-                last_directive_ref=directive_ref,
-                last_composer_manifest_ref="",
-                last_specialist_result_ref="",
-                last_batch_result_ref="",
-                last_batch_result_sha256="",
-                last_verification_ref="",
-                diagnostics_ref="",
-                candidate_ref="",
-                stop_reason="",
-                terminal_result="",
             )
-            self._persist_state(state)
         except DirectorBudgetExhausted:
             state = state.end_search("PROOF_STATE_BUDGET_EXHAUSTED", round_index=round_index)
             self._persist_state(state)
-            publish_progress(
-                self.workdir,
-                task_id=f"round-{round_index:04d}-director",
-                stage="director",
-                status="completed",
-                round_index=round_index,
-                notice="search_stopped",
-            )
+            publish_progress(self.workdir, **director_progress, status="completed", notice="search_stopped")
             return state
         except Exception as exc:
-            return self._fail_round(
-                state, max(state.round_index, round_index), "DIRECTOR", exc
-            )
-        publish_progress(
-            self.workdir,
-            task_id=f"round-{round_index:04d}-director",
-            stage="director",
-            status="completed",
-            round_index=round_index,
-        )
-        return self._run_pending_specialist(state, control_context=control_context)
+            return self._fail_round(state, max(state.round_index, round_index), "DIRECTOR", exc)
+        publish_progress(self.workdir, **director_progress, status="completed")
+        return self._run_assignment(state, control_context=control_context)
 
     def _final_assembly_decision(
         self, inputs: Mapping[str, Any], completed_refs: tuple[str, ...]
@@ -835,8 +593,11 @@ class DirectorLedEngine(AssignmentExecutor):
                     continue
                 for original in committed_finding_refs(self.workdir, result_ref):
                     review = str(Path(original).with_suffix(".verification.json"))
-                    if self._resolve_stable_ref(review):
-                        archives.extend((original, review))
+                    try:
+                        self._require_run_local_file_ref(review, field="finding review")
+                    except (OSError, ValueError, RuntimeError):
+                        continue  # Only confirmed local reviews enter final assembly.
+                    archives.extend((original, review))
         return DirectorDecision(
             action=DirectorAction.DISPATCH,
             agent_id="prover",
@@ -858,47 +619,17 @@ class DirectorLedEngine(AssignmentExecutor):
         )
 
     def _director_input_refs(self, state: DirectorLedState) -> tuple[str, ...]:
-        """Start scheduling from current navigation and the latest evidence.
-
-        The state ledger and persistent directory retain all historical refs.
-        They need not be repeated as reading suggestions on every call.
-        """
-
-        refs = [
-            work_ref(self.workdir, "input/request.md"),
-            work_ref(self.workdir, "input/problem.md"),
-            work_ref(self.workdir, "input/target_contract.json"),
-            *(
-                (work_ref(self.workdir, "input/handoff.md"),)
-                if (self.workdir / work_ref(self.workdir, "input/handoff.md")).is_file()
-                else ()
-            ),
-            work_ref(self.workdir, "state/proof_loop_budget.json"),
-            work_ref(self.workdir, "state/director_state.json"),
-            *(
-                (FINDINGS_INDEX_REF,)
-                if (self.workdir / FINDINGS_INDEX_REF).is_file()
-                else ()
-            ),
-            "memory/README.md",
-            "memory/active_problem_dossier.json",
-            state.last_specialist_result_ref,
-            state.last_verification_ref,
-            state.diagnostics_ref,
-        ]
+        """Read the latest committed evidence and keep historical material in the archive."""
+        refs = self._turn_inputs()
+        refs.append(f"{self.round_root}/state/director_state.json")
+        if (self.workdir / FINDINGS_INDEX_REF).is_file():
+            refs.append(FINDINGS_INDEX_REF)
+        refs.extend(("memory/README.md", "memory/active_problem_dossier.json", state.last_specialist_result_ref,
+                     state.last_verification_ref, state.diagnostics_ref))
         for _, result_ref, verification_ref in self._committed_round_members(state):
             refs.extend(committed_round_reading_refs(self.workdir, result_ref))
             if verification_ref:
                 refs.append(verification_ref)
-                verification = _read_json(self.workdir / verification_ref)[
-                    "verification"
-                ]
+                verification = _read_json(self.workdir / verification_ref)["verification"]
                 refs.append(verification.get("repair_context_ref", ""))
-        return _unique_strings(ref for ref in refs if isinstance(ref, str) and ref)
-
-    def _result(self, state: DirectorLedState) -> DirectorLedRunResult:
-        return DirectorLedRunResult(
-            state=state,
-            state_ref=self.state_ref,
-            completed_result_refs=state.completed_result_refs,
-        )
+        return _unique_strings(refs)

@@ -40,7 +40,7 @@ def check_publication(view, args):
 
 
 def _posts(root, events=None):
-    rows = [e for e in (read_events(root) if events is None else events) if e["event_kind"] == EVENT]
+    rows = read_events(root, kind=EVENT) if events is None else [e for e in events if e["event_kind"] == EVENT]
     for row in rows:
         if row.get("post_digest") != digest(row["post"]):
             raise ValueError("shared research post changed after publication")
@@ -308,11 +308,7 @@ def record_attempt(root, index, record, commit_ref):
             # Keep the original proposal in the attempt. Only requested
             # scopes enter the independent review queue and can close a node.
             continue
-        entry = {
-            **app,
-            "result_ref": record["result_ref"],
-            "target": record["target"],
-        }
+        entry = {**app, "result_ref": record["result_ref"], "target": record["target"]}
         key = application_review_identity(entry)
         applications.setdefault(key, {**entry, "application_key": key})
 
@@ -392,10 +388,11 @@ def _attempts(index, events, held, focus, related, after, query):
     for key, app in index.get("applications", {}).items():
         claim = app["obligation_id"]
         status = app["status"]
-        if app.get("obligation_version") != known.get(claim, {}).get("version"):
-            status = "INVALIDATED"
-        elif (status == "APPLICABLE" and not app.get("review_ref")) or (
-                status == "REVIEWED_AS_WHOLE" and not app.get("whole_verification_ref")):
+        if (
+            app.get("obligation_version") != known.get(claim, {}).get("version")
+            or (status == "APPLICABLE" and not app.get("review_ref"))
+            or (status == "REVIEWED_AS_WHOLE" and not app.get("whole_verification_ref"))
+        ):
             status = "INVALIDATED"
         elif status in {"APPLICABLE", "REVIEWED_AS_WHOLE"} and evidence_held(app, held):
             status = "NEEDS_RECHECK"

@@ -38,9 +38,7 @@ _CONTROL_WORD = re.compile(r"[A-Za-z]+")
 def unwrap_json_response(text: str) -> str:
     """Remove one complete JSON fence from provider output."""
     text = text.strip()
-    fenced = re.fullmatch(
-        r"```(?:json)?\s*\n(.*)\n```", text, re.DOTALL | re.IGNORECASE
-    )
+    fenced = re.fullmatch(r"```(?:json)?\s*\n(.*)\n```", text, re.DOTALL | re.IGNORECASE)
     return fenced.group(1).strip() if fenced else text
 
 
@@ -121,23 +119,8 @@ def as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def dict_rows(value: Any) -> list[dict[str, Any]]:
-    """Keep object rows from a JSON array; reject scalar objects."""
-
-    return [
-        row
-        for row in (value if isinstance(value, list) else [])
-        if isinstance(row, dict)
-    ]
-
-
-def one_or_many_dict_rows(value: Any) -> list[dict[str, Any]]:
-    """Keep object rows while accepting one scalar object as a one-row list."""
-
-    if value is None:
-        return []
-    return [
-        row
-        for row in (value if isinstance(value, list) else [value])
-        if isinstance(row, dict)
-    ]
+def dict_rows(value: Any, *, allow_single: bool = False) -> list[dict[str, Any]]:
+    """Accept a single object only for report fields which allow that form."""
+    if isinstance(value, list):
+        return [row for row in value if isinstance(row, dict)]
+    return [value] if allow_single and isinstance(value, dict) else []

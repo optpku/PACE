@@ -8,9 +8,7 @@ from typing import Any
 from pace.pipeline_types import PipelineResult
 
 FINAL_REPORT_SCHEMA_VERSION = "final_report/v8"
-TERMINAL_RUN_STATUSES = frozenset(
-    {"completed", "completed_with_operational_error"}
-)
+TERMINAL_RUN_STATUSES = frozenset({"completed", "completed_with_operational_error"})
 TERMINAL_RESULTS = frozenset({"PASS", "FAILED"})
 
 
@@ -28,20 +26,14 @@ class FinalReportEnvelope:
     @staticmethod
     def _validate_terminal_values(run_status: str, result: str) -> None:
         if run_status not in TERMINAL_RUN_STATUSES:
-            raise FinalReportEnvelopeError(
-                "final_report.json has no terminal run_status"
-            )
+            raise FinalReportEnvelopeError("final_report.json has no terminal run_status")
         if result not in TERMINAL_RESULTS:
-            raise FinalReportEnvelopeError(
-                "final_report.json has no terminal result"
-            )
+            raise FinalReportEnvelopeError("final_report.json has no terminal result")
 
     @classmethod
     def validate(cls, report: dict[str, Any]) -> FinalReportEnvelope:
         if report.get("schema_version") != FINAL_REPORT_SCHEMA_VERSION:
-            raise FinalReportEnvelopeError(
-                "final_report.json is not final_report/v8"
-            )
+            raise FinalReportEnvelopeError("final_report.json is not final_report/v8")
         run_status = str(report.get("run_status") or "")
         result = str(report.get("result") or "")
         cls._validate_terminal_values(run_status, result)
@@ -52,9 +44,7 @@ class FinalReportEnvelope:
             raise FinalReportEnvelopeError("target_complete must be boolean and requires PASS when true")
         refs = report.get("artifact_refs")
         if not isinstance(refs, dict):
-            raise FinalReportEnvelopeError(
-                "final_report.json has no artifact_refs"
-            )
+            raise FinalReportEnvelopeError("final_report.json has no artifact_refs")
         return cls(report, run_status, result, refs)
 
     def project(
@@ -74,9 +64,7 @@ class FinalReportEnvelope:
             run_status=self.run_status,
             result=self.result,
             proof_file=proof_file,
-            report_file=(
-                resolve_artifact("report") or verification_file or final_report_file
-            ),
+            report_file=(resolve_artifact("report") or verification_file or final_report_file),
             final_report_file=final_report_file,
             profile_file=profile_file,
             outline_file=resolve_artifact("research_outline"),

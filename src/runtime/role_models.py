@@ -10,12 +10,14 @@ class RoleModels:
         self.config = config
 
     def _build(self, model, effort, *, web_search=False):
-        client = build_llm(
+        return build_llm(
             provider=self.config.provider, model=model, reasoning_effort=effort,
             timeout_seconds=self.config.timeout_seconds, web_search=web_search,
         )
-        client.profile = self.config.profile
-        return client
+
+    @cached_property
+    def writing(self):
+        return self._build(self.config.model, self.config.reasoning_effort)
 
     @cached_property
     def core(self):

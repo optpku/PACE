@@ -7,52 +7,39 @@ from dataclasses import replace
 from typing import Any
 
 from pace.agents.director.finalization import finalize_director_led
-from pace.agents.director.findings import pending_finding_checks
 from pace.agents.director.state import DirectorLedEngineError, DirectorLedState
 from pace.agents.orientation import proof_assessment_schema
 from pace.artifacts.context import build_context_manifest
-from pace.artifacts.delivery_pause import DeliveryPaused, delivery_pause
+from pace.artifacts.delivery_pause import DeliveryPaused
 from pace.artifacts.events import append_event
 from pace.artifacts.workspace import RunWorkspace, work_ref
 from pace.contracts.problem.loader import Problem
 from pace.contracts.proof.binding import load_active_target
-from pace.pipeline_types import MAX_PROOF_STATES, PipelineResult, RecoveryRequest
-from pace.runtime.profiling import ProfileRecorder
+from pace.orchestrator.memory import initialize_turn_memory
+from pace.pipeline_types import DEFAULT_PROOF_LOOPS, MAX_PROOF_STATES, PipelineResult
 from pace.runtime.schema import validate_json_instance
 
 
 def _proof_budget_from_assessment(assessment: dict[str, Any]) -> dict[str, Any]:
     errors = validate_json_instance(assessment, proof_assessment_schema())
     if errors:
-        raise ValueError(
-            "invalid proof assessment: " + json.dumps(errors, ensure_ascii=False)
-        )
+        raise ValueError("invalid proof assessment: " + json.dumps(errors, ensure_ascii=False))
     difficulty = assessment["difficulty"]
-    complexity = max(
-        assessment["plan_node_level"], assessment["dependency_depth_level"]
-    )
+    complexity = max(assessment["plan_node_level"], assessment["dependency_depth_level"])
     if difficulty == "research":
         total = 10 + 3 * (complexity - 1)
     elif difficulty == "routine":
         total = 2
     else:
         total = 3 * complexity
-    return {
-        "max_total_proof_states": min(MAX_PROOF_STATES, total),
-        "cap_origin": "ORIENTATION_SCHEMA",
-    }
+    return {"max_total_proof_states": min(MAX_PROOF_STATES, total), "cap_origin": "ORIENTATION_SCHEMA"}
 
 
-def initialize_research_turn(
-    ws: RunWorkspace,
-    orientation_result: dict,
-    configured_cap: int | None,
-    initialize_memory,
-) -> None:
+def initialize_engine(ws: RunWorkspace, orientation_result: dict, policy: dict) -> None:
     """Commit shared context and budget before the pristine Director checkpoint."""
     target_contract = load_active_target(ws.root)
     state_ref = ws.work_ref("state/director_state.json")
-    if ws.path(state_ref).exists():
+    if policy["mode"] == "research" and ws.path(state_ref).exists():
         initial = DirectorLedState.from_json(json.loads(ws.path(state_ref).read_text()))
         if (
             initial.phase != "DIRECTOR"
@@ -60,11 +47,9 @@ def initialize_research_turn(
             or initial.proof_states_used
             or initial.target_contract_id != target_contract["contract_id"]
         ):
-            raise ValueError(
-                "initialization cannot overwrite an active Director checkpoint"
-            )
+            raise ValueError("initialization cannot overwrite an active Director checkpoint")
         return
-    initialize_memory(
+    initialize_turn_memory(
         ws,
         context_manifest=build_context_manifest(
             target_contract=target_contract,
@@ -75,6 +60,14 @@ def initialize_research_turn(
         ),
     )
 
+    configured_cap = policy["max_proof_states"]
+    if policy["mode"] == "proof":
+        from pace.agents.director.proof import initialize_proof_state
+
+        initialize_proof_state(
+            ws, max_loops=configured_cap or DEFAULT_PROOF_LOOPS, resource_variant=policy["resource_variant"]
+        )
+        return
     assessment_ref = orientation_result.get("assessment_ref", "")
     if assessment_ref:
         assessment = json.loads(ws.path(assessment_ref).read_text(encoding="utf-8"))
@@ -94,9 +87,7 @@ def initialize_research_turn(
             proof_budget["cap_origin"] = "CONFIGURED_UPPER_BOUND"
         proof_budget["max_total_proof_states"] = max_proof_states
     policy = json.loads(
-        ws.path(work_ref(ws.root, "state/research_execution_policy.json")).read_text(
-            encoding="utf-8"
-        )
+        ws.path(work_ref(ws.root, "state/research_execution_policy.json")).read_text(encoding="utf-8")
     )
     policy.update(
         max_proof_states=max_proof_states,
@@ -114,7 +105,7 @@ def initialize_research_turn(
 
 
 def run_research_turn(
-    ws, problem, profiler, state, build_engine, *, publish_terminal, finalize=False
+    ws, problem, state, build_engine, *, publish_terminal, policy=None, profile=False, finalize=False
 ):
     """Start and resume through the same evidence and final delivery boundaries."""
     if finalize and state.phase not in {"DIRECTOR", "FINALIZE", "STOPPED"}:
@@ -129,9 +120,7 @@ def run_research_turn(
         if state.phase != "FAILED":
             target_id = load_active_target(ws.root)["contract_id"]
             if target_id != state.target_contract_id:
-                raise DirectorLedEngineError(
-                    "target differs from the saved research checkpoint"
-                )
+                raise DirectorLedEngineError("target differs from the saved research checkpoint")
             if finalize and state.phase == "DIRECTOR":
                 state = state.end_search("USER_REQUESTED_FINALIZATION")
                 ws.write_json(ws.work_ref("state/director_state.json"), state.to_json())
@@ -143,13 +132,12 @@ def run_research_turn(
                     proof_states_used=state.proof_states_used,
                     max_proof_states=state.max_proof_states,
                 )
-            engine = build_engine(ws, target_contract_id=target_id)
-            policy = json.loads(
-                ws.path(ws.work_ref("state/research_execution_policy.json")).read_text()
+            if policy is None:
+                policy = json.loads(ws.path(ws.work_ref("state/research_execution_policy.json")).read_text())
+            engine = build_engine(
+                ws, target_contract_id=target_id, max_proof_states=state.max_proof_states, policy=policy
             )
-            state = engine.run(
-                control_context=policy["control_context"], resume=True
-            ).state
+            state = engine.resume(control_context=policy["control_context"]).state
     except DeliveryPaused:
         state = DirectorLedState.from_json(
             json.loads(ws.path(ws.work_ref("state/director_state.json")).read_text())
@@ -159,13 +147,13 @@ def run_research_turn(
         deferred = True
     except Exception as exc:
         return finalize_engine_failure(
-            ws, problem, profiler, error=exc, publish_terminal=publish_terminal
+            ws, problem, profile=profile, error=exc, publish_terminal=publish_terminal
         )
     return finalize_director_led(
         workspace=ws,
         problem=problem,
         state=state,
-        profiler=profiler,
+        profile=profile,
         defer_delivery=deferred,
         publish_results=publish_terminal,
     )
@@ -174,14 +162,12 @@ def run_research_turn(
 def finalize_engine_failure(
     ws: RunWorkspace,
     problem: Problem,
-    profiler: ProfileRecorder,
     *,
+    profile: bool = False,
     error: Exception,
     publish_terminal,
 ) -> PipelineResult:
-    diagnostic_ref = work_ref(
-        ws.root, "state/diagnostics/director_led_engine_failure.json"
-    )
+    diagnostic_ref = work_ref(ws.root, "state/diagnostics/director_led_engine_failure.json")
     ws.write_json(
         diagnostic_ref,
         {
@@ -194,18 +180,10 @@ def finalize_engine_failure(
     try:
         state = DirectorLedState.from_json(
             json.loads(
-                ws.path(work_ref(ws.root, "state/director_state.json")).read_text(
-                    encoding="utf-8"
-                )
+                ws.path(work_ref(ws.root, "state/director_state.json")).read_text(encoding="utf-8")
             )
         )
-    except (
-        DirectorLedEngineError,
-        OSError,
-        UnicodeError,
-        json.JSONDecodeError,
-        ValueError,
-    ):
+    except (DirectorLedEngineError, OSError, ValueError,):
         raise DirectorLedEngineError(
             "Director checkpoint is unavailable; preserve its diagnostics"
         ) from error
@@ -226,79 +204,7 @@ def finalize_engine_failure(
         workspace=ws,
         problem=problem,
         state=failed,
-        profiler=profiler,
+        profile=profile,
         reason_code="director_led_engine_failed",
         publish_results=publish_terminal,
-    )
-
-
-def resume_research_checkpoint(workspace: RunWorkspace, continue_pipeline):
-    """Use a bound terminal result or resume its exact pending mathematical or delivery phase."""
-    from pace.agents.director.recovery import (
-        RecoveryError,
-        _project_terminal_result,
-        _read_json_object,
-        _restore_operational_checkpoint,
-        load_director_checkpoint,
-    )
-
-    terminal = workspace.path(work_ref(workspace.root, "final_report.json"))
-    if terminal.is_symlink():
-        raise RecoveryError(
-            "invalid_final_report",
-            "final_report.json must be a regular file, not a symlink",
-        )
-    if terminal.is_file():
-        report = _read_json_object(terminal)
-        result = _project_terminal_result(workspace, report)
-        if report["result"] == "FAILED" and continue_pipeline is not None:
-            state = load_director_checkpoint(workspace)
-            restored = _restore_operational_checkpoint(workspace, state)
-            if restored is not None:
-                return continue_pipeline(
-                    RecoveryRequest(
-                        workspace=workspace,
-                        checkpoint=restored,
-                        continuation_action=restored["phase"],
-                    )
-                )
-
-        # Publication can finish just before a crash leaves the earlier paused
-        # final report on disk. Re-project that report from the saved receipts.
-        if continue_pipeline is None or (
-            report.get("operational_reason_code")
-            not in {"finding_verification_incomplete", "finding_publication_incomplete"}
-            and not delivery_pause(workspace.root)
-            and not pending_finding_checks(workspace.root)
-        ):
-            return result
-        # The mathematical binding has already been checked. Resume only its
-        # committed terminal phase to finish result publication.
-        state = load_director_checkpoint(workspace)
-        if state["phase"] not in {"FINALIZE", "STOPPED", "FAILED"}:
-            raise RecoveryError(
-                "invalid_director_checkpoint",
-                "terminal result requires a terminal checkpoint",
-            )
-        return continue_pipeline(
-            RecoveryRequest(
-                workspace=workspace,
-                checkpoint=state,
-                continuation_action=state["phase"],
-            )
-        )
-
-    state = load_director_checkpoint(workspace)
-    if continue_pipeline is None:
-        raise RecoveryError(
-            "continuation_hook_unavailable",
-            "the run is nonterminal, but no pipeline continuation hook was supplied",
-        )
-    state = _restore_operational_checkpoint(workspace, state) or state
-    return continue_pipeline(
-        RecoveryRequest(
-            workspace=workspace,
-            checkpoint=state,
-            continuation_action=state["phase"],
-        )
     )

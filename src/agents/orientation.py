@@ -3,20 +3,16 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from pace.agents.prompt_composer import render_role_task
-from pace.agents.roles import SemanticRoleSpec, run_semantic_role
 from pace.artifacts.workspace import RunWorkspace, work_ref
 from pace.contracts.problem.loader import Problem, canonical_problem_text, normalize_newlines
-from pace.contracts.problem.target import (
-    SCHEMA_VERSION as TARGET_CONTRACT_SCHEMA_VERSION,
-)
+from pace.contracts.problem.target import SCHEMA_VERSION as TARGET_CONTRACT_SCHEMA_VERSION
 from pace.contracts.problem.target import target_contract_id
 from pace.runtime.json_values import dict_rows as _rows
-from pace.runtime.prompts import standard_workflow
+from pace.runtime.prompts import prompt_root, standard_workflow
 from pace.runtime.schema import (
     INTEGER,
     STRING,
@@ -26,10 +22,10 @@ from pace.runtime.schema import (
     validate_json_instance,
 )
 from pace.runtime.semantic import (
+    SemanticCallSpec,
     SemanticInterfaceFailure,
     SemanticRepresentationFailure,
-    interface_failure_payload,
-    representation_failure_payload,
+    failure_payload,
     semantic_call,
 )
 
@@ -77,9 +73,7 @@ def run_problem_orientation(
     def committed_json(ref: str, payload: dict[str, Any]) -> None:
         path = root / ref
         if path_has_symlink_component(root, path):
-            raise ValueError(
-                f"committed initialization file must not contain a symlink: {ref}"
-            )
+            raise ValueError(f"committed initialization file must not contain a symlink: {ref}")
         if path.is_file():
             if json.loads(path.read_text(encoding="utf-8")) != payload:
                 raise ValueError(f"committed initialization file changed: {ref}")
@@ -88,24 +82,16 @@ def run_problem_orientation(
 
     recommend = state["requested_mode"] is None
     combined = standard_workflow(root)
-    extraction_role = replace(
-        _PROBLEM_EXTRACTION_ROLE,
-        schema=lambda: problem_extraction_output_schema(
-            recommend_mode=recommend, combined=combined
-        ),
-        host_schema_version="target_and_brief/v1"
-        if combined
-        else "target_locations/v2",
-    )
 
     def accept_extraction(payload):
         state.update(phase="TARGET", extraction=payload)
         save()
 
-    extraction_role = replace(extraction_role, on_accept=accept_extraction)
-    save()
+    if not checkpoint_path.is_file():
+        save()
     if state["phase"] == "EXTRACTION":
-        extraction = run_semantic_role(
+        _prepare_orientation(root, "PROBLEM_ORIENTATION_EXTRACTOR", "extraction")
+        extraction = semantic_call(
             llm,
             build_problem_extraction_prompt(
                 text,
@@ -116,46 +102,40 @@ def run_problem_orientation(
             workdir=root,
             call_name="problem_orientation_extract",
             input_refs=(),
-            semantic_call_fn=semantic_call,
-            role=extraction_role,
-            host_metadata={
-                "task_id": "orientation",
-                "stage_ref": work_ref(root, "orientation"),
-            },
-            validator=lambda payload: validate_problem_extraction_payload(
-                text, payload
+            spec=SemanticCallSpec(
+                role="problem_orientation_extractor",
+                semantic_schema=problem_extraction_output_schema(recommend_mode=recommend, combined=combined),
+                host_schema_version="target_and_brief/v1" if combined else "target_locations/v2",
+                authority="ProblemContentExtractor",
+                on_accept=accept_extraction,
             ),
+            host_metadata={"task_id": "orientation", "stage_ref": work_ref(root, "orientation")},
+            validator=lambda payload: validate_problem_extraction_payload(text, payload),
         )
         if isinstance(extraction, SemanticInterfaceFailure):
             return {
                 "stage_status": "INTERFACE_FAILED",
-                "interface_failure": interface_failure_payload(
+                "interface_failure": failure_payload(
                     extraction, stage="PROBLEM_ORIENTATION_EXTRACTION"
                 ),
             }
         if isinstance(extraction, SemanticRepresentationFailure):
             return {
                 "stage_status": "SEMANTIC_FAILED",
-                "semantic_failure": representation_failure_payload(
-                    extraction, stage="PROBLEM_ORIENTATION_EXTRACTION"
-                ),
+                "semantic_failure": failure_payload(extraction, stage="PROBLEM_ORIENTATION_EXTRACTION"),
             }
-    errors = validate_problem_extraction_payload(text, state["extraction"])
-    if errors:
-        raise ValueError("saved target extraction is invalid")
-    locations_ref = work_ref(root, "orientation/target_locations.json")
-    target_ref = work_ref(root, "input/target_contract.json")
-    if recommend:
-        if validate_json_instance(
+    else:
+        # Fresh responses already passed the semantic schema and location checks.
+        if validate_problem_extraction_payload(text, state["extraction"]):
+            raise ValueError("saved target extraction is invalid")
+        if recommend and validate_json_instance(
             state["extraction"], problem_extraction_output_schema(recommend_mode=True)
         ):
             raise ValueError("saved mode recommendation is invalid")
-    committed_json(
-        locations_ref, {"target_clauses": state["extraction"]["target_clauses"]}
-    )
-    committed_json(
-        target_ref, _compile_target_contract(problem, text, state["extraction"])
-    )
+    locations_ref = work_ref(root, "orientation/target_locations.json")
+    target_ref = work_ref(root, "input/target_contract.json")
+    committed_json(locations_ref, {"target_clauses": state["extraction"]["target_clauses"]})
+    committed_json(target_ref, _compile_target_contract(problem, text, state["extraction"]))
     if state["phase"] == "TARGET":
         state.update(
             mode=state["requested_mode"] or state["extraction"]["recommended_mode"],
@@ -194,9 +174,7 @@ def run_problem_orientation(
                         workspace.write_text_atomic(brief_ref, markdown)
                     state["brief"] = {"brief_ref": brief_ref}
             budget = supplement.get("proof_assessment")
-            if not proof_brief and not validate_json_instance(
-                budget, proof_assessment_schema()
-            ):
+            if not proof_brief and not validate_json_instance(budget, proof_assessment_schema()):
                 state["assessment"] = {"proof_assessment": budget}
             if "brief" in state and (proof_brief or "assessment" in state):
                 state.update(phase="ASSESSMENT_RESULT", diagnostic={})
@@ -210,12 +188,14 @@ def run_problem_orientation(
         state.update(phase="ASSESSMENT_RESULT", diagnostic={})
         save()
 
-    brief_role = replace(
-        _PROOF_BRIEF_ROLE if brief_only else _RESEARCH_DECISION_ROLE,
-        on_accept=accept_brief,
-    )
+    def validate_brief(payload):
+        path = root / brief_ref
+        if payload.get("brief_ref") == brief_ref and path.is_file() and path.read_text().strip():
+            return []
+        return [{"json_pointer": "/brief_ref", "expected": "the nonempty requested brief file"}]
+
     if state["phase"] == "ASSESSMENT":
-        prompt = build_research_decision_prompt(workdir=root, proof_brief=proof_brief)
+        _prepare_orientation(root, "PROBLEM_RESEARCH_DECISION", "assessment")
         if budget_only:
             prompt = (
                 "The Host has already saved the brief and literal target. Read the original "
@@ -223,35 +203,31 @@ def run_problem_orientation(
                 "the two structural levels (1 compact, 2 substantial, 3 research-scale). "
                 "Leave all files untouched."
             )
-        elif brief_only and not proof_brief:
+        else:
+            prompt = build_research_decision_prompt(workdir=root, proof_brief=proof_brief)
+        if brief_only and not proof_brief:
             prompt += (
                 "\nThe Host already accepted the budget. Only write the missing brief "
                 f"and return its brief_ref: {brief_ref}."
             )
-        assessment = run_semantic_role(
+        assessment = semantic_call(
             llm,
             prompt,
             workdir=root,
             call_name="problem_research_decision",
-            role=brief_role,
-            validator=(
-                lambda payload: (
-                    []
-                    if payload.get("brief_ref") == brief_ref
-                    and (root / brief_ref).is_file()
-                    and (root / brief_ref).read_text().strip()
-                    else [
-                        {
-                            "json_pointer": "/brief_ref",
-                            "expected": "the nonempty requested brief file",
-                        }
-                    ]
-                )
-            )
-            if brief_only
-            else None,
+            spec=SemanticCallSpec(
+                role="problem_research_decision",
+                semantic_schema=closed_object(
+                    {"brief_ref": {**STRING, "minLength": 1}}
+                    if brief_only else {"proof_assessment": proof_assessment_schema()}
+                ),
+                host_schema_version="proof_brief/v1" if brief_only else "orientation_assessment/v1",
+                authority="SEARCH_CONTEXT_ONLY",
+                fatal_scope="CALL",
+                on_accept=accept_brief,
+                validator=validate_brief if brief_only else None,
+            ),
             input_refs=(work_ref(root, "input/problem.md"), target_ref),
-            semantic_call_fn=semantic_call,
             host_metadata={
                 **(
                     {"output_refs": [], "output_dirs": [], "read_scope": "declared"}
@@ -268,21 +244,12 @@ def run_problem_orientation(
             # unusable optional assessment payload may use the default budget.
             return {
                 "stage_status": "INTERFACE_FAILED",
-                "interface_failure": interface_failure_payload(
-                    assessment, stage="PROBLEM_ORIENTATION_BRIEF"
-                ),
+                "interface_failure": failure_payload(assessment, stage="PROBLEM_ORIENTATION_BRIEF"),
             }
         if isinstance(assessment, SemanticRepresentationFailure):
+            diagnostic = failure_payload(assessment, stage="PROBLEM_ORIENTATION_BRIEF")
             if brief_only:
-                return {
-                    "stage_status": "SEMANTIC_FAILED",
-                    "semantic_failure": representation_failure_payload(
-                        assessment, stage="PROBLEM_ORIENTATION_BRIEF"
-                    ),
-                }
-            diagnostic = representation_failure_payload(
-                assessment, stage="PROBLEM_ORIENTATION_BRIEF"
-            )
+                return {"stage_status": "SEMANTIC_FAILED", "semantic_failure": diagnostic}
         # Invalid optional assessment content keeps the default budget fallback.
         if state["phase"] == "ASSESSMENT":
             state.update(phase="ASSESSMENT_RESULT", diagnostic=diagnostic)
@@ -304,9 +271,7 @@ def run_problem_orientation(
             not (root / brief_ref).is_file()
             or not (root / brief_ref).read_text().strip()
         ):
-            raise ValueError(
-                "committed problem brief is missing; restore it before recovery"
-            )
+            raise ValueError("committed problem brief is missing; restore it before recovery")
         result["problem_brief_ref"] = brief_ref
     diagnostic = state.get("diagnostic", {})
     if "assessment" in state:
@@ -317,15 +282,10 @@ def run_problem_orientation(
             raise ValueError("saved proof assessment is invalid")
         committed_json(assessment_ref, state["assessment"])
         result["assessment_ref"] = assessment_ref
-        if (root / brief_ref).is_file() and (root / brief_ref).read_text(
-            encoding="utf-8"
-        ).strip():
+        if (root / brief_ref).is_file() and (root / brief_ref).read_text(encoding="utf-8").strip():
             result["problem_brief_ref"] = brief_ref
         else:
-            diagnostic = {
-                "reason_code": "orientation_brief_missing",
-                "output_ref": brief_ref,
-            }
+            diagnostic = {"reason_code": "orientation_brief_missing", "output_ref": brief_ref}
     if diagnostic:
         result["diagnostics_ref"] = work_ref(root, "orientation/brief_diagnostics.json")
         committed_json(result["diagnostics_ref"], diagnostic)
@@ -378,9 +338,7 @@ def build_problem_extraction_prompt(
         "recommend_mode": recommend_mode,
         "source_lines": [
             {"line": index, "text": line}
-            for index, line in enumerate(
-                normalize_newlines(problem_text).splitlines(), 1
-            )
+            for index, line in enumerate(normalize_newlines(problem_text).splitlines(), 1)
         ],
     }
     if standard_workflow(workdir):
@@ -395,10 +353,7 @@ def build_problem_extraction_prompt(
 def problem_extraction_output_schema(
     *, recommend_mode: bool = False, combined: bool = False
 ) -> dict[str, Any]:
-    locator = {
-        "start_line": INTEGER,
-        "end_line": INTEGER,
-    }
+    locator = {"start_line": INTEGER, "end_line": INTEGER}
     # Select locations, never ask the model to retranscribe the authority text.
     target_clause = open_object(locator)
     fields = {"target_clauses": array_of(target_clause, min_items=1)}
@@ -462,11 +417,7 @@ def validate_problem_extraction_payload(
     return errors
 
 
-def _compile_target_contract(
-    problem: Problem,
-    text: str,
-    extraction: dict[str, Any],
-) -> dict[str, Any]:
+def _compile_target_contract(problem: Problem, text: str, extraction: dict[str, Any]) -> dict[str, Any]:
     clauses: list[dict[str, Any]] = []
     for index, row in enumerate(_rows(extraction.get("target_clauses")), start=1):
         clause_id = f"TC{index:03d}"
@@ -474,18 +425,13 @@ def _compile_target_contract(
             {
                 "clause_id": clause_id,
                 "literal_span": "".join(
-                    text.splitlines(keepends=True)[
-                        row["start_line"] - 1 : row["end_line"]
-                    ]
+                    text.splitlines(keepends=True)[row["start_line"] - 1 : row["end_line"]]
                 ).rstrip("\n"),
                 "start_line": _int(row.get("start_line")),
                 "end_line": _int(row.get("end_line")),
             }
         )
-    core = {
-        "problem_statement_id": str(problem.problem_id or ""),
-        "required_clauses": clauses,
-    }
+    core = {"problem_statement_id": str(problem.problem_id or ""), "required_clauses": clauses}
     return {
         "schema_version": TARGET_CONTRACT_SCHEMA_VERSION,
         **core,
@@ -500,36 +446,11 @@ def _int(value: Any) -> int:
         return 0
 
 
-_PROBLEM_EXTRACTION_ROLE = SemanticRoleSpec(
-    role="problem_orientation_extractor",
-    schema=problem_extraction_output_schema,
-    host_schema_version="target_locations/v2",
-    authority="ProblemContentExtractor",
-)
-_RESEARCH_DECISION_ROLE = SemanticRoleSpec(
-    role="problem_research_decision",
-    schema=lambda: closed_object({"proof_assessment": proof_assessment_schema()}),
-    host_schema_version="orientation_assessment/v1",
-    authority="SEARCH_CONTEXT_ONLY",
-    fatal_scope="CALL",
-)
-
-_PROOF_BRIEF_ROLE = SemanticRoleSpec(
-    role="problem_research_decision",
-    schema=lambda: closed_object({"brief_ref": {**STRING, "minLength": 1}}),
-    host_schema_version="proof_brief/v1",
-    authority="SEARCH_CONTEXT_ONLY",
-    fatal_scope="CALL",
-)
-
-
-def build_instructions(*, workdir: Path, resources: Path, stage: str) -> str:
+def _prepare_orientation(root: Path, role: str, stage: str) -> None:
     from pace.agents.prompt_composer import compose_instructions
+    from pace.runtime.agent_environment import prepare_role_environment
 
-    role, ref = {
-        "extraction": ("PROBLEM_ORIENTATION_EXTRACTOR", "orientation/extraction.md"),
-        "assessment": ("PROBLEM_RESEARCH_DECISION", "orientation/assessment.md"),
-    }[stage]
-    return compose_instructions(
-        workdir=workdir, role=role, resources=resources, refs=(ref,)
+    instructions = compose_instructions(
+        workdir=root, role=role, resources=prompt_root(root), refs=(f"orientation/{stage}.md",)
     )
+    prepare_role_environment(root, role, instructions=instructions)

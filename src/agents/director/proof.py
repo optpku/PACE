@@ -7,20 +7,14 @@ from pathlib import Path
 
 from pace.agents.director.verification import build_default_verifier
 from pace.artifacts.events import publish_progress
-from pace.contracts.proof.binding import (
-    load_active_target,
-    resolve_verification_binding,
-)
+from pace.contracts.proof.binding import load_active_target, resolve_verification_binding
 from pace.reporting.terminal_report import FINAL_REPORT_SCHEMA_VERSION
-from pace.runtime.prompts import (
-    materialize_run_resources,
-    render_prompt_template,
-    validate_resource_snapshot,
-)
+from pace.orchestrator.memory import initialize_turn_memory
+from pace.runtime.prompts import render_prompt_template
 from pace.runtime.sessions import budget_exhausted
 
 
-def initialize_proof_state(ws, *, max_loops, resource_variant):
+def initialize_proof_state(ws, *, max_loops, resource_variant) -> None:
     """Commit the initial proof checkpoint before announcing the run."""
     ref = ws.work_ref("state/proof_state.json")
     state = (
@@ -47,29 +41,23 @@ def initialize_proof_state(ws, *, max_loops, resource_variant):
     ):
         raise ValueError("invalid saved proof loop budget")
     ws.write_json(ref, state)
-    return state
 
 
-def run_proof(pipeline, ws):
+def run_proof(pipeline, ws, state):
     """Resume only the committed phase; no Director or RCI is constructed."""
     ref = ws.work_ref("state/proof_state.json")
-    state = json.loads(ws.path(ref).read_text())
 
     def save():
         ws.write_json(ref, state)
 
-    save()
-    resources = ws.path(ws.work_ref("resources"))
-    if not resources.exists():
-        materialize_run_resources(ws.root, resource_variant=state["resource_variant"])
-    validate_resource_snapshot(resources, resource_variant=state["resource_variant"])
     target_id = load_active_target(ws.root)["contract_id"]
-    if state["phase"] == "SURVEY" and not ws.path(
-        ws.work_ref("orientation/final_prompt.md")
-    ).is_file():
-        if reason := budget_exhausted(ws.root):
-            state.update(phase="FINALIZE", stop_reason=reason)
-            save()
+    if (
+        state["phase"] == "SURVEY"
+        and not ws.path(ws.work_ref("orientation/final_prompt.md")).is_file()
+        and (reason := budget_exhausted(ws.root))
+    ):
+        state.update(phase="FINALIZE", stop_reason=reason)
+        save()
     if state["phase"] == "SURVEY":
         output = ws.work_ref("orientation/survey.md")
         _run_task(
@@ -128,18 +116,14 @@ def run_proof(pipeline, ws):
                     "target_contract_id": target_id,
                     "output_ref": output,
                     "input_refs": state["completed_refs"],
-                    "previous_verification_ref": state.get(
-                        "verification_checkpoint_ref", ""
-                    ),
+                    "previous_verification_ref": state.get("verification_checkpoint_ref", ""),
                 },
                 result=result,
                 result_ref=result_ref,
                 round_index=index,
             )
             if receipt["status"] == "VERIFIER_ERROR":
-                raise RuntimeError(
-                    "proof verification interrupted; resume this candidate"
-                )
+                raise RuntimeError("proof verification interrupted; resume this candidate")
             ws.write_json(receipt_ref, receipt)
         verification_checkpoint = f"{directory}/verification/verification.json"
         ws.write_json(verification_checkpoint, {"verification": receipt})
@@ -159,7 +143,7 @@ def run_proof(pipeline, ws):
     return _finish(pipeline, ws, state, target_id)
 
 
-def _run_task(pipeline, ws, state, agent, output, index, brief, target_id):
+def _run_task(pipeline, ws, state, agent, output, index, brief, target_id) -> None:
     task_id = "survey" if agent == "survey" else f"round-{index:04d}"
     result_ref = str(Path(output).parent / "agent_result.json")
 
@@ -168,26 +152,25 @@ def _run_task(pipeline, ws, state, agent, output, index, brief, target_id):
         if not ws.path(output).is_file():
             raise ValueError(f"committed {agent} deliverable is missing: {output}")
         if agent == "survey":
-            _complete_survey_sources(ws, output, result_ref, result)
+            from pace.agents.director.survey import complete_survey_sources
+
+            complete_survey_sources(ws.root, output, result_ref, result)
         else:
             from pace.agents.reporter import run_research_reporter
 
             run_research_reporter(llm=pipeline.models.core, workdir=ws.root, result_ref=result_ref)
         state["completed_refs"] = list(
-            dict.fromkeys(
-                (*state["completed_refs"], output, *result.get("published_refs", ()))
-            )
+            dict.fromkeys((*state["completed_refs"], output, *result.get("published_refs", ())))
         )
         ws.write_json(ws.work_ref("state/proof_state.json"), state)
         pipeline.commit_memory(workdir=ws.root, result_refs=(result_ref,))
-        publish_progress(
-            ws.root, task_id=task_id, stage=agent, status="completed", round_index=index
-        )
+        publish_progress(ws.root, task_id=task_id, stage=agent, status="completed", round_index=index)
 
     if ws.path(result_ref).is_file():
         result = json.loads(ws.path(result_ref).read_text())
         if result.get("status") == "SUCCEEDED":
-            return commit(result)
+            commit(result)
+            return
     directory = ws.path(output).parent
     directory.mkdir(parents=True, exist_ok=True)
     # Incomplete files are useful drafts, never committed candidates.
@@ -196,45 +179,23 @@ def _run_task(pipeline, ws, state, agent, output, index, brief, target_id):
         archive.mkdir(exist_ok=True)
         saved = archive / f"partial-{len(list(archive.iterdir())) + 1:04d}.md"
         ws.path(output).replace(saved)
-    survey_sources = ()
-    if agent == "prover" and state.get("survey_ref"):
-        survey_result = ws.path(
-            str(Path(state["survey_ref"]).parent / "agent_result.json")
-        )
-        if survey_result.is_file():
-            survey_sources = tuple(
-                json.loads(survey_result.read_text()).get("published_refs", ())
-            )
-    refs = list(
-        dict.fromkeys(
-            (
-                ws.work_ref("input/problem.md"),
-                ws.work_ref("input/target_contract.json"),
-                ws.work_ref("input/problem_brief.md"),
-                *(
-                    (
-                        state.get("survey_ref", ""),
-                        *survey_sources,
-                        state.get("candidate_ref", ""),
-                        state.get("verification_ref", ""),
-                        state.get("verification_checkpoint_ref", ""),
-                    )
-                    if agent == "prover"
-                    else state["completed_refs"]
-                ),
-            )
-        )
-    )
+    refs = [ws.work_ref(f"input/{name}") for name in ("problem.md", "target_contract.json", "problem_brief.md")]
+    if agent == "prover":
+        survey = state.get("survey_ref", "")
+        if survey:
+            refs.append(survey)
+            result_path = ws.path(str(Path(survey).with_name("agent_result.json")))
+            if result_path.is_file():
+                refs.extend(json.loads(result_path.read_text()).get("published_refs", ()))
+        refs.extend(state.get(key, "") for key in ("candidate_ref", "verification_ref", "verification_checkpoint_ref"))
+    else:
+        refs.extend(state["completed_refs"])
+    refs = list(dict.fromkeys(refs))
     continuation = ws.work_ref("input/continuation_context.json")
     if ws.path(continuation).is_file():
-        refs.extend(
-            (continuation, *json.loads(ws.path(continuation).read_text())["input_refs"])
-        )
+        refs.extend((continuation, *json.loads(ws.path(continuation).read_text())["input_refs"]))
     if agent == "prover":
-        refs = (
-            *refs,
-            ws.work_ref("resources/skills/direct-proving-and-gap-closure/SKILL.md"),
-        )
+        refs.append(ws.work_ref("resources/skills/direct-proving-and-gap-closure/SKILL.md"))
     refs = tuple(x for x in refs if ws.path(x).is_file())
     prompt = render_prompt_template(
         "shared/proof_task.md", workdir=ws.root, brief=brief, output_ref=output,
@@ -249,35 +210,14 @@ def _run_task(pipeline, ws, state, agent, output, index, brief, target_id):
         )
         refs = (*refs, dependency_ref)
         prompt += "\n" + dependencies
-    ws.write_json(
-        str(Path(output).parent / "prompt_assembly.json"),
-        {
-            "assembly_source": "template",
-            "execution_mode": "proof",
-            "role": agent,
-            "target_contract_id": target_id,
-            "input_refs": refs,
-            "output_ref": output,
-        },
-    )
-    if agent == "prover":
         from pace.agents.director.context import freeze_context
-        from pace.contracts.research.director_protocol import (
-            DirectorAction,
-            DirectorDecision,
-        )
+        from pace.contracts.research.director_protocol import DirectorAction, DirectorDecision
 
-        pipeline.initialize_memory(ws)
+        initialize_turn_memory(ws)
         assignment = str(Path(output).parent / "assignment/task.json")
         decision = DirectorDecision(
-            DirectorAction.DISPATCH,
-            "prover",
-            brief,
-            tuple(refs),
-            "Fixed proof loop",
-            obligation_ids=("target",),
-            branch_id="b-target",
-            next_step_kind="CONTINUE",
+            DirectorAction.DISPATCH, "prover", brief, refs, "Fixed proof loop",
+            obligation_ids=("target",), branch_id="b-target", next_step_kind="CONTINUE",
         )
         frozen = freeze_context(ws.root, assignment, decision, refs)
         ws.write_json(
@@ -286,17 +226,14 @@ def _run_task(pipeline, ws, state, agent, output, index, brief, target_id):
         )
         refs = tuple(frozen["required_refs"])
         for row in frozen["bindings"]:
-            prompt = prompt.replace(
-                "`" + row["source_ref"] + "`", "`" + row["ref"] + "`"
-            )
-        assembly_ref = str(Path(output).parent / "prompt_assembly.json")
-        assembly = json.loads(ws.path(assembly_ref).read_text())
-        ws.write_json(assembly_ref, {**assembly, "input_refs": refs})
+            prompt = prompt.replace("`" + row["source_ref"] + "`", "`" + row["ref"] + "`")
         prompt += render_prompt_template("prover/reporter_task.md", workdir=ws.root)
+    ws.write_json(str(Path(output).parent / "prompt_assembly.json"), {
+        "assembly_source": "template", "execution_mode": "proof", "role": agent,
+        "target_contract_id": target_id, "input_refs": refs, "output_ref": output,
+    })
     ws.write_text_atomic(str(Path(output).parent / "final_prompt.md"), prompt)
-    publish_progress(
-        ws.root, task_id=task_id, stage=agent, status="started", round_index=index
-    )
+    publish_progress(ws.root, task_id=task_id, stage=agent, status="started", round_index=index)
     from pace.agents.director.dispatch import run_specialist
 
     result = run_specialist(
@@ -311,27 +248,9 @@ def _run_task(pipeline, ws, state, agent, output, index, brief, target_id):
         on_accept=lambda accepted: ws.write_json(result_ref, accepted),
     )
     if result["status"] != "SUCCEEDED":
-        publish_progress(
-            ws.root, task_id=task_id, stage=agent, status="failed", round_index=index
-        )
-        raise RuntimeError(
-            f"{agent} interrupted: {result.get('reason_code')}; resume this phase"
-        )
+        publish_progress(ws.root, task_id=task_id, stage=agent, status="failed", round_index=index)
+        raise RuntimeError(f"{agent} interrupted: {result.get('reason_code')}; resume this phase")
     commit(result)
-
-
-def _complete_survey_sources(ws, output, result_ref, result):
-    from pace.agents.director.survey import process_survey_sources
-
-    source_refs = process_survey_sources(
-        workdir=ws.root,
-        report_ref=output,
-        allow_network=result.get("external_retrieval_enabled") is True,
-    )
-    result["published_refs"] = list(
-        dict.fromkeys((*result.get("published_refs", ()), *source_refs))
-    )
-    ws.write_json(result_ref, result)
 
 
 def _finish(pipeline, ws, state, target_id):
@@ -341,9 +260,7 @@ def _finish(pipeline, ws, state, target_id):
     pipeline.commit_results(workdir=ws.root, completed_result_refs=())
 
     report_ref = ws.work_ref("final_report.json")
-    policy = json.loads(
-        ws.path(ws.work_ref("state/research_execution_policy.json")).read_text()
-    )
+    policy = json.loads(ws.path(ws.work_ref("state/research_execution_policy.json")).read_text())
     had_report = ws.path(report_ref).is_file()
     if not had_report:
         resolved = {"status": "FAILED", "proof_binding": {}, "artifact_refs": {}}

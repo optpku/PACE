@@ -5,15 +5,15 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
+from bisect import bisect_right
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from pace.artifacts.workspace import work_ref
-
-from .workspace import _write_json_atomic, stage_ref, utc_now
+from pace.artifacts.workspace import _write_json_atomic, stage_ref, utc_now, work_ref
 
 logger = logging.getLogger(__name__)
 MODEL_REPRESENTATION_RETRY_CLASS = "MODEL_REPRESENTATION"
@@ -31,9 +31,7 @@ _event_listener: Callable[[Path, str, dict[str, Any]], None] | None = None
 
 
 @contextmanager
-def listen_events(
-    listener: Callable[[Path, str, dict[str, Any]], None],
-) -> Iterator[None]:
+def listen_events(listener: Callable[[Path, str, dict[str, Any]], None]) -> Iterator[None]:
     """Observe committed events for this CLI invocation, including worker threads."""
     global _event_listener
     previous = _event_listener
@@ -42,12 +40,6 @@ def listen_events(
         yield
     finally:
         _event_listener = previous
-
-
-def initialize_events(workdir: Path) -> None:
-    path = Path(workdir) / work_ref(workdir, "events.jsonl")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.touch(exist_ok=True)
 
 
 def append_event(workdir: Path, event_kind: str, **fields: Any) -> dict[str, Any]:
@@ -59,21 +51,15 @@ def append_event(workdir: Path, event_kind: str, **fields: Any) -> dict[str, Any
         fields.pop("idempotency_key", "")
         or (_idempotency_key(event_kind, fields) if fields.get("call_id") else event_id)
     )
-    with path.open("a+", encoding="utf-8") as stream:
+    with path.open("a+b") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
-        stream.seek(0)
-        content = stream.read()
-        # A killed writer may leave an incomplete final line. Keep committed
-        # lines and let the next event occupy the next complete cursor.
-        if content and not content.endswith("\n"):
-            content = content.rsplit("\n", 1)[0] + "\n" if "\n" in content else ""
-            stream.seek(0)
-            stream.truncate()
-            stream.write(content)
-        rows = _decode_rows(content)
-        previous = next((row for row in rows if row["idempotency_key"] == key), None)
-        if previous is not None:
-            return previous
+        journal = _journal(stream)
+        rows, keys, offset = journal["rows"], journal["keys"], journal["offset"]
+        # The last write may have stopped inside a UTF-8 character.
+        if stream.tell() != offset:
+            stream.truncate(offset)
+        if key in keys:
+            return dict(rows[keys[key]])
         event = {
             "event_id": event_id,
             "sequence": rows[-1]["sequence"] + 1 if rows else 1,
@@ -82,7 +68,7 @@ def append_event(workdir: Path, event_kind: str, **fields: Any) -> dict[str, Any
             "idempotency_key": key,
             **fields,
         }
-        stream.write(json.dumps(event, ensure_ascii=False) + "\n")
+        stream.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
         stream.flush()
     # Notify after releasing the journal lock; observers may read committed rows.
     listener = _event_listener
@@ -94,51 +80,73 @@ def append_event(workdir: Path, event_kind: str, **fields: Any) -> dict[str, Any
     return event
 
 
-def _decode_rows(content: str) -> list[dict[str, Any]]:
-    lines = content.splitlines(keepends=True)
-    return [json.loads(line) for line in lines if line.endswith("\n") and line.strip()]
+def _journal(stream):
+    """Read only complete new records while the caller holds the journal lock."""
+    key = str(Path(stream.name).absolute())
+    stat = os.fstat(stream.fileno())
+    identity = (stat.st_dev, stat.st_ino)
+    with _READ_CACHE_LOCK:
+        saved = _READ_CACHE.pop(key, None)
+        if (not saved or saved["identity"] != identity or saved["size"] > stat.st_size
+                or (saved["size"] == stat.st_size and saved["mtime"] != stat.st_mtime_ns)):
+            saved = {"identity": identity, "rows": [], "keys": {}, "kinds": {}, "offset": 0}
+        rows, keys = saved["rows"], saved["keys"]
+        stream.seek(saved["offset"])
+        tail = stream.read()
+        complete = tail[:tail.rfind(b"\n") + 1]
+        added = [json.loads(line) for line in complete.split(b"\n") if line.strip()]
+        for row in added:
+            if "idempotency_key" in row:
+                keys.setdefault(row["idempotency_key"], len(rows))
+            rows.append(row)
+            saved["kinds"].setdefault(row["event_kind"], []).append(row)
+        saved.update(size=stat.st_size, mtime=stat.st_mtime_ns, offset=saved["offset"] + len(complete))
+        if len(_READ_CACHE) >= 32:
+            _READ_CACHE.pop(next(iter(_READ_CACHE)))
+        _READ_CACHE[key] = saved
+        return saved
 
 
-def read_events(
-    workdir: Path, after: int = 0, *, turn_id: str | None = None
-) -> list[dict[str, Any]]:
+def read_events(workdir: Path, after: int = 0, *, turn_id: str | None = None,
+                kind: str | None = None) -> list[dict[str, Any]]:
+    """Read the committed suffix without exposing the journal's sequence or deduplication keys."""
     path = Path(workdir) / work_ref(workdir, "events.jsonl", turn_id=turn_id)
     try:
-        with path.open(encoding="utf-8") as stream:
+        with path.open("rb") as stream:
             fcntl.flock(stream, fcntl.LOCK_SH)
-            key = str(path.resolve())
-            with _READ_CACHE_LOCK:
-                stat = os.fstat(stream.fileno())
-                saved = _READ_CACHE.get(key, {})
-                if (
-                    saved.get("inode") != stat.st_ino
-                    or saved.get("offset", 0) > stat.st_size
-                    or (
-                        saved.get("size") == stat.st_size
-                        and saved.get("mtime") != stat.st_mtime_ns
-                    )
-                ):
-                    saved = {}
-                stream.seek(saved.get("offset", 0))
-                content = stream.read()
-                complete = content[: content.rfind("\n") + 1] if "\n" in content else ""
-                rows = [*saved.get("rows", ()), *_decode_rows(complete)]
-                _READ_CACHE[key] = {
-                    "inode": stat.st_ino,
-                    "size": stat.st_size,
-                    "mtime": stat.st_mtime_ns,
-                    "offset": saved.get("offset", 0) + len(complete.encode("utf-8")),
-                    "rows": rows,
-                }
+            journal = _journal(stream)
+            rows = journal["rows"] if kind is None else journal["kinds"].get(kind, ())
+            start = bisect_right(rows, after, key=lambda row: row["sequence"]) if after else 0
+            return [row.copy() for row in rows[start:]]
     except FileNotFoundError:
         return []
-    return [row for row in rows if row["sequence"] > after]
 
 
-def read_updates(workdir: Path, after: int = 0) -> list[dict[str, Any]]:
-    return [
-        row for row in read_events(workdir, after) if row["event_kind"] == "PROGRESS"
-    ]
+def recent_calls(root, role, call_name=None):
+    """Newest first. Each owner checks its own task and receipt bindings before reuse."""
+    for event in reversed(read_events(root, kind="SEMANTIC_CALL_STARTED")):
+        if event.get("role") == role and (call_name is None or event.get("call_name") == call_name):
+            yield event
+
+
+@contextmanager
+def profile_span(workdir: Path, name: str, *, enabled: bool) -> Iterator[None]:
+    if not enabled:
+        yield
+        return
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        try:
+            append_event(
+                workdir, "PROFILE_SPAN", name=name,
+                elapsed_seconds=round(time.perf_counter() - start, 6),
+                timestamp_utc=utc_now(), iteration=None, metadata={},
+            )
+        except Exception:
+            # A failed timing write must preserve the original result or interruption.
+            logger.warning("Could not persist profiling event", exc_info=True)
 
 
 def publish_progress(
@@ -161,10 +169,10 @@ def publish_progress(
     mode_reason: str = "",
     proof_loops_used: int = 0,
     max_proof_loops: int = 0,
-) -> dict | None:
+) -> None:
     """Persist a task transition; finalization ownership is separate from termination."""
     if workdir is None:
-        return None
+        return
     root = Path(workdir)
     terminal = (
         final_report is not None
@@ -191,21 +199,15 @@ def publish_progress(
         proof_loops_used=proof_loops_used,
         max_proof_loops=max_proof_loops,
     )
-    previous = [
-        row
-        for row in read_updates(root)
-        if row["task_id"] == task_id and row["status"] == status
-    ]
-    if previous and all(
-        previous[-1].get(key) == value for key, value in fields.items()
-    ):
-        return previous[-1]
-    return append_event(
-        root,
-        "PROGRESS",
-        idempotency_key=f"progress:{task_id}:{status}:{len(previous)}",
-        **fields,
-    )
+    previous = None
+    count = 0
+    for row in read_events(root, kind="PROGRESS"):
+        if row["task_id"] == task_id and row["status"] == status:
+            previous = row
+            count += 1
+    if previous and all(previous.get(key) == value for key, value in fields.items()):
+        return
+    append_event(root, "PROGRESS", idempotency_key=f"progress:{task_id}:{status}:{count}", **fields)
 
 
 def summarize_calls(events: Any) -> dict[str, Any]:
@@ -214,7 +216,6 @@ def summarize_calls(events: Any) -> dict[str, Any]:
         for row in (events if isinstance(events, list) else [])
         if isinstance(row, dict)
     ]
-    started_order: list[str] = []
     started_rows: dict[str, dict[str, Any]] = {}
     terminal_rows: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
@@ -222,9 +223,7 @@ def summarize_calls(events: Any) -> dict[str, Any]:
         if not call_id:
             continue
         if row.get("event_kind") == "SEMANTIC_CALL_STARTED":
-            if call_id not in started_rows:
-                started_order.append(call_id)
-                started_rows[call_id] = row
+            started_rows.setdefault(call_id, row)
             continue
         if row.get("event_kind") in {
             "SEMANTIC_CALL_SUCCEEDED",
@@ -237,22 +236,21 @@ def summarize_calls(events: Any) -> dict[str, Any]:
     counts = {outcome: 0 for outcome in TERMINAL_OUTCOMES}
     dangling_call_ids: list[str] = []
     multi_terminal_call_ids: list[str] = []
-    for call_id in started_order:
+    for call_id, started in started_rows.items():
         terminals = terminal_rows.get(call_id, [])
-        outcomes = [_terminal_outcome(row) for row in terminals]
         if not terminals:
             state = "STARTED"
             dangling_call_ids.append(call_id)
-        elif len(terminals) != 1 or len(set(outcomes)) != 1:
+        elif len(terminals) > 1:
             state = "HOST_CLASSIFICATION_CONFLICT"
             multi_terminal_call_ids.append(call_id)
         else:
-            state = outcomes[0]
+            state = _terminal_outcome(terminals[0])
             counts[state] += 1
         call_states[call_id] = {
             "call_id": call_id,
-            "role": str(started_rows[call_id].get("role") or ""),
-            "stage": str(started_rows[call_id].get("stage") or ""),
+            "role": str(started.get("role") or ""),
+            "stage": str(started.get("stage") or ""),
             "state": state,
             "terminal_event_ids": [str(row.get("event_id") or "") for row in terminals],
         }
@@ -268,22 +266,16 @@ def summarize_calls(events: Any) -> dict[str, Any]:
         for row in rows
         if row.get("event_kind") == "CALL_SUPPRESSED_BY_CIRCUIT"
     }
-    invocations = {
-        str(row.get("invocation_id") or "")
-        for row in rows
-        if row.get("event_kind") == "TRANSPORT_ATTEMPT_FINISHED"
-        and str(row.get("invocation_id") or "")
-    }
-    attempts = {
-        (str(row.get("invocation_id") or ""), int(row.get("attempt_index") or 0))
-        for row in rows
-        if row.get("event_kind") == "TRANSPORT_ATTEMPT_FINISHED"
-        and str(row.get("invocation_id") or "")
-        and int(row.get("attempt_index") or 0) > 0
-    }
-    warnings = [
-        row for row in rows if row.get("event_kind") == "TRANSPORT_WARNING_OBSERVED"
-    ]
+    invocations = set()
+    attempts = set()
+    for row in rows:
+        invocation = str(row.get("invocation_id") or "")
+        if row.get("event_kind") == "TRANSPORT_ATTEMPT_FINISHED" and invocation:
+            invocations.add(invocation)
+            index = int(row.get("attempt_index") or 0)
+            if index > 0:
+                attempts.add((invocation, index))
+    warnings = [row for row in rows if row.get("event_kind") == "TRANSPORT_WARNING_OBSERVED"]
     recovered = {
         str(row.get("invocation_id") or row.get("event_id") or "")
         for row in rows
@@ -302,7 +294,7 @@ def summarize_calls(events: Any) -> dict[str, Any]:
     ]
     semantic_failures = representation_failed + domain_rejected + interface_failed
     conflict_count = len(explicit_conflicts) + len(multi_terminal_call_ids)
-    equation_valid = len(started_order) == (
+    equation_valid = len(started_rows) == (
         succeeded
         + semantic_failures
         + aborted
@@ -310,7 +302,7 @@ def summarize_calls(events: Any) -> dict[str, Any]:
         + len(multi_terminal_call_ids)
     )
     return {
-        "semantic_call_count": len(started_order),
+        "semantic_call_count": len(started_rows),
         "semantic_success_count": succeeded,
         "semantic_failure_count": semantic_failures,
         "semantic_aborted_count": aborted,
@@ -322,9 +314,7 @@ def summarize_calls(events: Any) -> dict[str, Any]:
         "suppressed_call_count": len(suppressed),
         "transport_warning_count": len(warnings),
         "recovered_transport_warning_count": len(recovered),
-        "recovered_representation_failure_count": len(
-            recovered_representation_call_ids
-        ),
+        "recovered_representation_failure_count": len(recovered_representation_call_ids),
         "recovered_representation_call_ids": recovered_representation_call_ids,
         "classification_conflict_count": conflict_count,
         "representation_failure_count": representation_failed,
@@ -340,41 +330,22 @@ def summarize_calls(events: Any) -> dict[str, Any]:
     }
 
 
-def write_call_summary(workdir: Path) -> dict[str, Any]:
+def write_call_summary(workdir: Path) -> None:
     root = Path(workdir)
     events = read_events(root)
     summary = {
         **summarize_calls(events),
-        "event_position": event_position(root),
+        "event_position": str(events[-1].get("event_id") or "") if events else "",
     }
-    _write_json_atomic(root / work_ref(workdir, "state/call_summary.json"), summary)
-    _write_json_atomic(
-        root / work_ref(workdir, "state/call_consistency.json"),
-        {
-            "status": (
-                "PASS"
-                if bool(summary.get("summary_equation_valid"))
-                and int(summary.get("dangling_call_count") or 0) == 0
-                and int(summary.get("multi_terminal_call_count") or 0) == 0
-                and not summary.get("unbound_terminal_call_ids")
-                and int(summary.get("classification_conflict_count") or 0) == 0
-                else "FAIL"
-            ),
-            "event_position": summary["event_position"],
-            "summary_equation_valid": bool(summary.get("summary_equation_valid")),
-            "dangling_call_ids": list(summary.get("dangling_call_ids") or []),
-            "multi_terminal_call_ids": list(
-                summary.get("multi_terminal_call_ids") or []
-            ),
-            "unbound_terminal_call_ids": list(
-                summary.get("unbound_terminal_call_ids") or []
-            ),
-            "classification_conflict_count": int(
-                summary.get("classification_conflict_count") or 0
-            ),
-        },
-    )
-    return summary
+    folder = root / work_ref(workdir, "state")
+    _write_json_atomic(folder / "call_summary.json", summary)
+    conflicts = ("dangling_call_ids", "multi_terminal_call_ids",
+                 "unbound_terminal_call_ids", "classification_conflict_count")
+    valid = summary["summary_equation_valid"] and not any(summary[key] for key in conflicts)
+    _write_json_atomic(folder / "call_consistency.json", {
+        "status": "PASS" if valid else "FAIL",
+        **{key: summary[key] for key in ("event_position", "summary_equation_valid", *conflicts)},
+    })
 
 
 def _terminal_outcome(row: dict[str, Any]) -> str:
@@ -398,11 +369,6 @@ def _terminal_outcome(row: dict[str, Any]) -> str:
     if failure_class in {"ABORTED", "ABORTED_BY_DEPENDENCY"}:
         return "ABORTED_BY_DEPENDENCY"
     return "INTERFACE_FAILED"
-
-
-def event_position(workdir: Path) -> str:
-    events = read_events(workdir)
-    return str(events[-1].get("event_id") or "") if events else ""
 
 
 def record_transport_attempt_started(
@@ -448,54 +414,32 @@ def record_transport_attempt_finished(
         if hasattr(result, "error_code")
         else "SUCCESS"
     )
-    artifact_ref = _transport_result_ref(workdir, getattr(result, "artifact_dir", None))
+    common = dict(
+        call_id=call_id, call_name=str(getattr(result, "call_name", "") or ""),
+        role=role, stage=stage, invocation_id=invocation_id,
+        artifact_refs=_transport_result_ref(workdir, getattr(result, "artifact_dir", None)),
+    )
+    terminal = str(getattr(result, "terminal_event_type", "") or "")
     append_event(
-        workdir,
-        "TRANSPORT_ATTEMPT_FINISHED",
-        call_id=call_id,
-        call_name=str(getattr(result, "call_name", "") or ""),
-        role=role,
-        stage=stage,
-        invocation_id=invocation_id,
-        attempt_index=int(attempt_index),
-        status=status,
-        terminal_event_type=str(getattr(result, "terminal_event_type", "") or ""),
+        workdir, "TRANSPORT_ATTEMPT_FINISHED", **common,
+        attempt_index=int(attempt_index), status=status, terminal_event_type=terminal,
         error_code=str(getattr(result, "error_code", "") or ""),
         retry_class=str(getattr(result, "retry_class", "NONE") or "NONE"),
         retryable=bool(getattr(result, "retryable", False)),
         suppressed=bool(getattr(result, "suppressed", False)),
-        artifact_refs=artifact_ref,
     )
     warnings = tuple(getattr(result, "warnings", ()) or ())
-    for warning_index, warning in enumerate(warnings, start=1):
+    for index, warning in enumerate(warnings, start=1):
         append_event(
-            workdir,
-            "TRANSPORT_WARNING_OBSERVED",
-            call_id=call_id,
-            call_name=str(getattr(result, "call_name", "") or ""),
-            role=role,
-            stage=stage,
-            invocation_id=invocation_id,
-            warning_index=warning_index,
-            warning=dict(warning)
-            if isinstance(warning, dict)
-            else {"message": str(warning)},
+            workdir, "TRANSPORT_WARNING_OBSERVED", **common, warning_index=index,
+            warning=dict(warning) if isinstance(warning, dict) else {"message": str(warning)},
             authority_evidence=dict(getattr(result, "authority_evidence", {}) or {}),
-            artifact_refs=artifact_ref,
         )
     if warnings and status == "SUCCESS":
         append_event(
-            workdir,
-            "TRANSPORT_RECOVERED",
-            call_id=call_id,
-            call_name=str(getattr(result, "call_name", "") or ""),
-            role=role,
-            stage=stage,
-            invocation_id=invocation_id,
-            warning_count=len(warnings),
-            terminal_event_type=str(getattr(result, "terminal_event_type", "") or ""),
+            workdir, "TRANSPORT_RECOVERED", **common,
+            warning_count=len(warnings), terminal_event_type=terminal,
             output_schema_valid=getattr(result, "output_schema_valid", None),
-            artifact_refs=artifact_ref,
         )
 
 

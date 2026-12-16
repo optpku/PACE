@@ -11,7 +11,7 @@ import json
 import logging
 from collections.abc import Mapping
 from dataclasses import replace
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 from pace.agents.director.rounds import _validate_verification_checkpoint
@@ -20,23 +20,16 @@ from pace.artifacts.delivery_pause import delivery_pause
 from pace.artifacts.events import write_call_summary
 from pace.artifacts.workspace import (
     RunWorkspace,
-    is_private_transport_path,
+    public_artifact_path,
+    write_public_json,
     path_has_symlink_component,
     work_ref,
 )
 from pace.contracts.problem.loader import Problem, canonical_problem_text
-from pace.contracts.proof.binding import (
-    ProofBindingError,
-    load_active_target,
-    resolve_verification,
-)
+from pace.contracts.proof.binding import ProofBindingError, load_active_target, resolve_verification
 from pace.pipeline_types import PipelineResult
 from pace.orchestrator.writing.tasks import writing_artifacts
-from pace.reporting.terminal_report import (
-    FINAL_REPORT_SCHEMA_VERSION,
-    FinalReportEnvelope,
-)
-from pace.runtime.profiling import ProfileRecorder
+from pace.reporting.terminal_report import FINAL_REPORT_SCHEMA_VERSION, FinalReportEnvelope
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +44,7 @@ def finalize_director_led(
     state: DirectorLedState,
     *,
     publish_results,
-    profiler: ProfileRecorder | None = None,
+    profile: bool = False,
     reason_code: str = "",
     defer_delivery: bool = False,
 ) -> PipelineResult:
@@ -86,9 +79,7 @@ def finalize_director_led(
         and state_target_id == canonical_target_id
     )
     if not state_target_id:
-        target_error = target_error or (
-            "Director-led state target_contract_id is required"
-        )
+        target_error = target_error or ("Director-led state target_contract_id is required")
     elif target_available and state_target_id != canonical_target_id:
         target_error = target_error or (
             "Director-led state target_contract_id differs from canonical target"
@@ -112,21 +103,15 @@ def finalize_director_led(
         if not can_resolve or chain.get("target_complete"):
             break
     candidate_state, chain, chain_error = selection or (None, {}, "")
-    if candidate_state is not None and _safe_workspace_path(
-        root, candidate_state.candidate_ref
-    ):
+    if candidate_state is not None and _safe_workspace_path(root, candidate_state.candidate_ref):
         artifact_refs["candidate"] = candidate_state.candidate_ref
         if _safe_workspace_path(root, candidate_state.last_verification_ref):
-            artifact_refs["candidate_verification"] = (
-                candidate_state.last_verification_ref
-            )
+            artifact_refs["candidate_verification"] = candidate_state.last_verification_ref
     verification_failure = chain.get("verification_failure", {})
     requested_result = str(state.terminal_result or "").upper()
     state_phase = str(state.phase or "")
     if state_phase not in {"FINALIZE", "STOPPED", "FAILED"}:
-        raise DirectorLedFinalizationError(
-            f"Director-led state is not terminal: {state_phase}"
-        )
+        raise DirectorLedFinalizationError(f"Director-led state is not terminal: {state_phase}")
     chain_is_pass = bool(chain.get("pass_chain"))
     chain_is_complete = bool(chain.get("proof_binding"))
     terminal_pass = (
@@ -193,9 +178,7 @@ def finalize_director_led(
         if failure.get("message"):
             diagnostics.append(str(failure["message"]))
     if diagnostics:
-        diagnostic_ref = work_ref(
-            workspace.root, "state/diagnostics/director_led_finalization.json"
-        )
+        diagnostic_ref = work_ref(workspace.root, "state/diagnostics/director_led_finalization.json")
         try:
             _safe_write_json(
                 ws,
@@ -225,9 +208,7 @@ def finalize_director_led(
     report: dict[str, Any] = {
         "schema_version": FINAL_REPORT_SCHEMA_VERSION,
         "problem_id": str(problem.problem_id or ws.problem_id),
-        "run_status": (
-            "completed_with_operational_error" if operational_error else "completed"
-        ),
+        "run_status": ("completed_with_operational_error" if operational_error else "completed"),
         "result": terminal_result,
         "target_complete": terminal_pass and chain["target_complete"],
         # Preserve the verifier's target-relative answer polarity.  The
@@ -281,26 +262,16 @@ def finalize_director_led(
                 dict.fromkeys(
                     [
                         *report.get("operational_diagnostics", {}).get("messages", []),
-                        *diagnostic_messages(
-                            verification_failure["verification_interface_failures"]
-                        ),
+                        *diagnostic_messages(verification_failure["verification_interface_failures"]),
                     ]
                 )
             ),
             "verification_ref": candidate_state.last_verification_ref,
             "diagnostics": verification_failure.get("diagnostics", []),
-            "verification_interface_failures": verification_failure[
-                "verification_interface_failures"
-            ],
+            "verification_interface_failures": verification_failure["verification_interface_failures"],
         }
 
     report = publish_results(ws, report)
-    if profiler is not None:
-        try:
-            profiler.summary()
-        except Exception:
-            # Profiling is observability, not terminal authority.
-            pass
     try:
         write_call_summary(root)
     except Exception:
@@ -308,9 +279,7 @@ def finalize_director_led(
         pass
 
     if defer_delivery and delivery_pause(root):
-        report["artifact_refs"]["publication_checkpoint"] = work_ref(
-            root, "state/delivery_pause.json"
-        )
+        report["artifact_refs"]["publication_checkpoint"] = work_ref(root, "state/delivery_pause.json")
         report["run_status"] = "completed_with_operational_error"
         report["operational_failure_owner"] = "INTERFACE"
         report["operational_reason_code"] = "finding_verification_incomplete"
@@ -332,16 +301,12 @@ def finalize_director_led(
         ref = str(visible_refs.get(name) or "")
         return _safe_workspace_path(root, ref) if ref else None
 
-    profile_file = None
-    if profiler is not None and profiler.path is not None:
-        profile_path = Path(profiler.path)
-        if profile_path.is_file():
-            profile_file = profile_path
+    events_path = ws.path(ws.work_ref("events.jsonl"))
     return envelope.project(
         run_root=root,
         default_problem_id=ws.problem_id,
         resolve_artifact=resolve_artifact,
-        profile_file=profile_file,
+        profile_file=events_path if profile and events_path.is_file() else None,
         final_report_file=root / work_ref(workspace.root, "final_report.json"),
     )
 
@@ -416,9 +381,7 @@ def _context_refs(
     ):
         if _safe_workspace_path(ws.root, ref):
             refs[name] = ref
-    completed = [
-        ref for ref in state.completed_result_refs if _safe_workspace_path(ws.root, ref)
-    ]
+    completed = [ref for ref in state.completed_result_refs if _safe_workspace_path(ws.root, ref)]
     if completed:
         refs["director_completed_results"] = completed
     for name, ref in (
@@ -442,27 +405,17 @@ def _resolve_chain(
     state_target_id = str(state.target_contract_id or "").strip()
     resolved_target_id = str(target_id or "").strip()
     if not state_target_id:
-        raise DirectorLedFinalizationError(
-            "Director-led state has no target_contract_id"
-        )
+        raise DirectorLedFinalizationError("Director-led state has no target_contract_id")
     if not canonical_target_id:
-        raise DirectorLedFinalizationError(
-            "proof chain has no canonical target identity"
-        )
+        raise DirectorLedFinalizationError("proof chain has no canonical target identity")
     if state_target_id != canonical_target_id:
         raise DirectorLedFinalizationError(
             "Director-led state target_contract_id differs from canonical target"
         )
     if resolved_target_id != canonical_target_id:
-        raise DirectorLedFinalizationError(
-            "proof chain target identity is not canonical"
-        )
+        raise DirectorLedFinalizationError("proof chain target identity is not canonical")
     target_id = canonical_target_id
     verification_observation_ref = str(state.last_verification_ref or "").strip()
-    if not _is_safe_ref(verification_observation_ref):
-        raise DirectorLedFinalizationError(
-            "Director-led verification reference is invalid"
-        )
     expected_verification_ref = f"{work_ref(ws.root)}/round{int(state.round_index)}/verification/verification.json"
     if verification_observation_ref != expected_verification_ref:
         raise DirectorLedFinalizationError(
@@ -488,11 +441,7 @@ def _resolve_chain(
         raise DirectorLedFinalizationError(str(exc)) from exc
     specialist_result_ref = str(state.last_specialist_result_ref or "").strip()
     if (
-        _safe_round_existing_path(
-            ws.root,
-            specialist_result_ref,
-            round_index=state.round_index,
-        )
+        _safe_round_existing_path(ws.root, specialist_result_ref, round_index=state.round_index)
         is None
     ):
         raise DirectorLedFinalizationError(
@@ -537,9 +486,7 @@ def _candidate_states(ws: RunWorkspace, state: DirectorLedState):
     for ref, accepted_ref in sources:
         if ref not in completed:
             continue
-        if Path(ref).name != "agent_result.json" or not _safe_workspace_path(
-            ws.root, ref
-        ):
+        if Path(ref).name != "agent_result.json" or not _safe_workspace_path(ws.root, ref):
             continue
         round_dir = Path(ref).parent
         assignment_ref = (round_dir / "assignment/task.json").as_posix()
@@ -604,12 +551,7 @@ def _default_reason(
     return "director_led_search_exhausted"
 
 
-def _safe_round_existing_path(
-    root: Path,
-    ref: str,
-    *,
-    round_index: int,
-) -> Path | None:
+def _safe_round_existing_path(root: Path, ref: str, *, round_index: int) -> Path | None:
     """Resolve a chain artifact and require it to belong to this round."""
 
     if isinstance(round_index, bool) or int(round_index or 0) < 1:
@@ -618,94 +560,29 @@ def _safe_round_existing_path(
     if resolved is None:
         return None
     try:
-        expected_root = (
-            Path(root).resolve() / work_ref(root) / f"round{int(round_index)}"
-        ).resolve()
+        expected_root = (Path(root).resolve() / work_ref(root) / f"round{int(round_index)}").resolve()
         resolved.relative_to(expected_root)
     except (OSError, RuntimeError, ValueError):
         return None
     return resolved
 
 
-def _safe_workspace_path(
-    root: Path,
-    ref: str,
-    *,
-    require_file: bool = True,
-) -> Path | None:
+def _safe_workspace_path(root: Path, ref: str, *, require_file: bool = True) -> Path | None:
     """Resolve a public reference inside the real run workspace."""
 
-    normalized = str(ref or "").strip().replace("\\", "/")
-    if not _is_safe_ref(normalized):
-        return None
-    root_path = Path(root).resolve()
     try:
-        lexical = root_path / normalized
-        if path_has_symlink_component(root_path, lexical):
-            return None
-        resolved = lexical.resolve()
-        relative = resolved.relative_to(root_path)
+        resolved = public_artifact_path(root, str(ref or ""), "workspace artifact")
     except (OSError, RuntimeError, ValueError):
         return None
-    if is_private_transport_path(relative):
-        return None
-    if require_file and not resolved.is_file():
-        return None
-    return resolved
+    return resolved if not require_file or resolved.is_file() else None
 
 
-def _safe_write_json(
-    ws: RunWorkspace,
-    ref: str,
-    payload: Any,
-    label: str,
-) -> Path:
-    normalized = str(ref or "").strip().replace("\\", "/")
-    _safe_write_path(ws.root, normalized, label)
-    return ws.write_json(normalized, payload)
-
-
-def _safe_write_path(root: Path, ref: str, label: str) -> Path:
-    """Validate a canonical destination before creating or replacing it."""
-
-    normalized = str(ref or "").strip().replace("\\", "/")
-    if not _is_safe_ref(normalized):
-        raise DirectorLedFinalizationError(
-            f"{label} is not a safe workspace path: {normalized}"
-        )
-    root_path = Path(root).resolve()
-    lexical = root_path / normalized
-    if path_has_symlink_component(root_path, lexical):
-        raise DirectorLedFinalizationError(
-            f"{label} must not contain a symlink: {normalized}"
-        )
+def _safe_write_json(ws: RunWorkspace, ref: str, payload: Any, label: str) -> None:
+    """Validate the public destination before creating or replacing it."""
     try:
-        resolved = lexical.resolve()
-        relative = resolved.relative_to(root_path)
+        write_public_json(ws.root, str(ref or ""), payload, label)
     except (OSError, RuntimeError, ValueError) as exc:
-        raise DirectorLedFinalizationError(
-            f"{label} escapes the run workspace: {normalized}"
-        ) from exc
-    if is_private_transport_path(relative):
-        raise DirectorLedFinalizationError(
-            f"{label} points to a private or transport artifact"
-        )
-    return resolved
-
-
-def _is_safe_ref(ref: str) -> bool:
-    value = str(ref or "").strip().replace("\\", "/")
-    if not value:
-        return False
-    path = Path(value)
-    if (
-        path.is_absolute()
-        or PureWindowsPath(value).is_absolute()
-        or ".." in path.parts
-        or "." in path.parts
-    ):
-        return False
-    return not is_private_transport_path(path)
+        raise DirectorLedFinalizationError(str(exc)) from exc
 
 
 def _read_object(path: Path) -> dict[str, Any]:
@@ -715,7 +592,4 @@ def _read_object(path: Path) -> dict[str, Any]:
     return value
 
 
-__all__ = [
-    "DirectorLedFinalizationError",
-    "finalize_director_led",
-]
+__all__ = ["DirectorLedFinalizationError", "finalize_director_led"]

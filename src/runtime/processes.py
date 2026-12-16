@@ -86,9 +86,7 @@ class ModelCallCancellation:
             try:
                 terminate_process_tree(process)
             except (OSError, subprocess.SubprocessError):
-                logger.warning(
-                    "Could not fully stop a cancelled model process", exc_info=True
-                )
+                logger.warning("Could not fully stop a cancelled model process", exc_info=True)
 
 
 def cancel_model_calls(workdir: Path) -> None:
@@ -105,9 +103,7 @@ def cancellable_model_calls(workdir: Path):
     scope = ModelCallCancellation()
     with _calls_lock:
         if root in _call_scopes:
-            raise ValueError(
-                "model-call cancellation scope already active for this run"
-            )
+            raise ValueError("model-call cancellation scope already active for this run")
         _call_scopes[root] = scope
     try:
         yield scope
@@ -127,12 +123,7 @@ def tracked_model_process(workdir: Path, process: subprocess.Popen, *, kind="mod
     started_identity = None
     if identity and not identity["state"].startswith("Z"):
         started_identity = identity["started_identity"]
-        saved = {
-            **identity,
-            "kind": kind,
-            "owner_pid": os.getpid(),
-            "observed_at": utc_now(),
-        }
+        saved = {**identity, "kind": kind, "owner_pid": os.getpid(), "observed_at": utc_now()}
         _write_json_atomic(path, saved)
         append_event(
             workdir,
@@ -174,14 +165,10 @@ def tracked_model_process(workdir: Path, process: subprocess.Popen, *, kind="mod
                     exit_code=process.returncode,
                 )
             except OSError:
-                logger.warning(
-                    "Could not finalize model process observation", exc_info=True
-                )
+                logger.warning("Could not finalize model process observation", exc_info=True)
 
 
-def run_owned_process(
-    cmd, *, workdir, cwd, env, input, stdout, stderr, timeout, kind="model"
-):
+def run_owned_process(cmd, *, workdir, cwd, env, input, stdout, stderr, timeout, kind="model"):
     """Use the same lifetime/lock boundary for models and Host build tools."""
     from pace.artifacts.workspace import execution_lock_fds
 

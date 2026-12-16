@@ -2,6 +2,7 @@
 
 import json
 import os
+from dataclasses import asdict
 from pathlib import Path
 
 from pace.agents.director.dispatch import SpecialistAdapterResult
@@ -53,12 +54,8 @@ def build_rci_handler(*, llm, workdir):
                 for ref in selected
                 if ref not in lookup and Path(ref).name == "mechanism.md"
             }
-            sources = tuple(
-                ref for ref in selected if ref not in related and ref not in mechanisms
-            )
-            independent = _independent_source_refs(
-                root, context["completed_result_refs"]
-            )
+            sources = tuple(ref for ref in selected if ref not in related and ref not in mechanisms)
+            independent = _independent_source_refs(root, context["completed_result_refs"])
             brief = decision.prompt_brief
             if "rci_lookup_refs" in frozen:
                 # The execution copy of decision.input_refs includes every frozen
@@ -91,9 +88,7 @@ def build_rci_handler(*, llm, workdir):
                 research_operation=decision.research_operation,
                 research_problem_ref=decision.research_problem_ref,
                 source_refs=sources,
-                independent_source_refs=tuple(
-                    ref for ref in sources if ref in independent
-                ),
+                independent_source_refs=tuple(ref for ref in sources if ref in independent),
                 related_candidate_refs=related,
                 mechanisms=mechanisms,
                 task_brief=brief,
@@ -105,13 +100,13 @@ def build_rci_handler(*, llm, workdir):
         if saved["outcome"] == "INTERFACE_FAILED":
             failure = saved["failure"]
             return {
-                **SpecialistAdapterResult(
+                **asdict(SpecialistAdapterResult(
                     agent_id="rci",
                     status="INTERFACE_FAILED",
                     failure_class="HOST_INTERFACE",
                     reason_code=saved["reason"],
                     diagnostics_ref=outcome_ref,
-                ).to_json(),
+                )),
                 "diagnostic_refs": refs,
                 "diagnostics": failure["diagnostics"],
                 "message": "RCI 接口失败："
@@ -163,12 +158,12 @@ def build_rci_handler(*, llm, workdir):
         _write_text_atomic(output, "\n\n".join(sections) + "\n")
 
         result = {
-            **SpecialistAdapterResult(
+            **asdict(SpecialistAdapterResult(
                 agent_id="rci",
                 status="SUCCEEDED",
                 deliverable_ref=kwargs["output_ref"],
                 reason_code=saved["reason"],
-            ).to_json(),
+            )),
             "published_refs": refs,
             "research_problem_ref": problem_ref,
             "manuscript_refs": saved["manuscript_refs"],

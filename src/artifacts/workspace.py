@@ -10,7 +10,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from functools import lru_cache
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 _OWNED_LOCKS: ContextVar[tuple[tuple[int, int, str], ...]] = ContextVar(
@@ -34,10 +35,33 @@ def utc_now() -> str:
 CURRENT_TURN_REF = "work/state/current_turn.json"
 
 
+@lru_cache(maxsize=32)
+def _turn_settings(path, _stamp, validate):
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if validate:
+        validate(value)
+    if not isinstance(value, dict):
+        raise ValueError(f"expected configuration object in {path}")
+    return value
+
+
+def turn_settings(path: Path, *, validate=None):
+    """Read-only turn configuration. Never cache evidence, task state or missing files."""
+    path = path.absolute()
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return _turn_settings(path, stamp, validate)
+
+
 def current_turn(root: Path) -> str:
-    return json.loads((Path(root) / CURRENT_TURN_REF).read_text(encoding="utf-8"))[
-        "turn_id"
-    ]
+    path = Path(root) / CURRENT_TURN_REF
+    settings = turn_settings(path)
+    if settings is None:
+        raise FileNotFoundError(path)
+    return settings["turn_id"]
 
 
 def work_ref(root: Path, relative: str = "", *, turn_id: str | None = None) -> str:
@@ -185,6 +209,47 @@ def is_private_transport_path(path: Path) -> bool:
     return is_call_path(path) or path.name.startswith("private_")
 
 
+def public_ref_path(ref: str, field: str) -> Path:
+    """Validate the portable form of a public reference before resolving it."""
+    value = ref.strip().replace("\\", "/")
+    path = Path(value)
+    if (
+        not value
+        or path.is_absolute()
+        or PureWindowsPath(value).drive
+        or any(part in {".", ".."} for part in value.split("/"))
+        or is_private_transport_path(path)
+    ):
+        raise ValueError(f"{field} must be a public relative workspace reference: {ref}")
+    return path
+
+
+def public_artifact_path(root: Path, ref: str, field: str) -> Path:
+    """Resolve a public input or output without following workspace aliases."""
+    path = public_ref_path(ref, field)
+    root = root.resolve()
+    lexical = root / path
+    if path_has_symlink_component(root, lexical):
+        raise ValueError(f"{field} must not contain a symlink: {ref}")
+    try:
+        resolved = lexical.resolve()
+        relative = resolved.relative_to(root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"{field} escapes the run workspace: {ref}") from exc
+    if is_private_transport_path(relative):
+        raise ValueError(f"{field} points to a private or transport artifact: {ref}")
+    return resolved
+
+
+def write_public_json(root: Path, reference: str, payload: Any, field: str) -> None:
+    """Validate the public destination and recheck its parents after creation."""
+    path = public_artifact_path(root, reference, field)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path_has_symlink_component(root.resolve(), path):
+        raise ValueError(f"{field} must not contain a symlink: {reference}")
+    write_json_atomic(path, payload)
+
+
 def sanitize_id(raw: str) -> str:
     text = raw.strip().replace("\\", "/")
     parts: list[str] = []
@@ -207,11 +272,7 @@ class RunWorkspace:
     problem_id: str
 
     @classmethod
-    def create(
-        cls,
-        output_root: Path,
-        problem_id: str,
-    ) -> "RunWorkspace":
+    def create(cls, output_root: Path, problem_id: str) -> "RunWorkspace":
         safe_problem_id = sanitize_id(problem_id)
         root = Path(output_root).expanduser().resolve() / safe_problem_id
         root.mkdir(parents=True, exist_ok=False)
@@ -247,10 +308,7 @@ class RunWorkspace:
             },
         )
 
-        from pace.artifacts.events import initialize_events
-
-        initialize_events(self.root)
-
+        self.path("work", turn_id, "events.jsonl").touch()
         return turn_id
 
     def finish_turn(self, status: str) -> None:
@@ -271,9 +329,7 @@ class RunWorkspace:
             try:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise ValueError(
-                    "This problem already has an active exploration"
-                ) from exc
+                raise ValueError("This problem already has an active exploration") from exc
             token = None
             try:
                 from pace.runtime.processes import assert_no_active_model_processes
@@ -281,12 +337,8 @@ class RunWorkspace:
                 assert_no_active_model_processes(self.root)
                 from pace.runtime.processes import _process_identity
 
-                state = json.loads(
-                    self.path(CURRENT_TURN_REF).read_text(encoding="utf-8")
-                )
-                state.update(
-                    host_process=_process_identity(os.getpid()), updated_at=utc_now()
-                )
+                state = json.loads(self.path(CURRENT_TURN_REF).read_text(encoding="utf-8"))
+                state.update(host_process=_process_identity(os.getpid()), updated_at=utc_now())
                 self.write_json(CURRENT_TURN_REF, state)
                 token = _OWNED_LOCKS.set((*_OWNED_LOCKS.get(), owner))
                 with _EXECUTION_FDS_MUTEX:
@@ -294,9 +346,7 @@ class RunWorkspace:
                 yield
             finally:
                 if token is not None:
-                    state = json.loads(
-                        self.path(CURRENT_TURN_REF).read_text(encoding="utf-8")
-                    )
+                    state = json.loads(self.path(CURRENT_TURN_REF).read_text(encoding="utf-8"))
                     if state.get("status") == "running":
                         self.finish_turn("interrupted")
                     _OWNED_LOCKS.reset(token)
@@ -314,10 +364,7 @@ class RunWorkspace:
         if not (resolved / work_ref(resolved, "input/problem.md")).is_file():
             raise ValueError(f"run directory is missing problem.md: {resolved}")
         reconcile_run_status(resolved)
-        return cls(
-            root=resolved,
-            problem_id=resolved.name,
-        )
+        return cls(root=resolved, problem_id=resolved.name)
 
     def path(self, *parts: str) -> Path:
         return self.root.joinpath(*parts)
@@ -451,11 +498,7 @@ def write_json_atomic(path: Path, payload: Any) -> None:
 def write_text_atomic(path: Path, content: str) -> None:
     """Replace a UTF-8 file after its new contents have been written."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=path.name + ".",
-        suffix=".tmp",
-    )
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(str(content or ""))

@@ -5,16 +5,13 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from pace.agents.roles import SemanticRoleSpec, run_semantic_role
 from pace.artifacts.calls import update_agent_call_deliverable
 from pace.artifacts.events import publish_progress, read_events
-from pace.artifacts.workspace import (
-    _write_json_atomic as _write_json,
-)
+from pace.artifacts.workspace import _write_json_atomic as _write_json
 from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material, path_has_symlink_component, stage_ref
 from pace.contracts.research.progress import PROGRESS_SCHEMA, PROGRESS_WITH_REOPEN
 from pace.contracts.research.memory import digest
@@ -23,6 +20,8 @@ from pace.runtime.agent_environment import prepare_role_environment
 from pace.runtime.prompts import rci_local_handoff_template, render_prompt_template, reporter_reads_originals, standard_workflow
 from pace.runtime.schema import STRING, STRING_LIST, closed_object
 from pace.runtime.semantic import (
+    correction_metadata,
+    SemanticCallSpec,
     SemanticInterfaceFailure,
     SemanticRepresentationFailure,
     StructuredSemanticResult,
@@ -37,7 +36,7 @@ from .roles import (
     CRITICS,
     PHASE_ACTIONS,
     RciRoleBinding,
-    role_binding,
+    ROLE_BINDINGS,
 )
 
 
@@ -99,12 +98,7 @@ class BudgetedPhaseRunner:
     """Bound new RCI phases while letting committed phases replay on recovery."""
 
     def __init__(self, delegate, *, root: Path, directory: Path, limit: int = 64):
-        self.delegate, self.root, self.directory, self.limit = (
-            delegate,
-            root,
-            directory,
-            limit,
-        )
+        self.delegate, self.root, self.directory, self.limit = (delegate, root, directory, limit,)
 
     def run(self, **kwargs):
         call_dir = Path(kwargs["call_dir"])
@@ -160,7 +154,7 @@ class RciPhaseRunner:
         exploration_seconds: int | None = None,
     ) -> RciPhaseResult:
         """Run one append-only phase call with available predecessor context."""
-        binding = role_binding(phase)
+        binding = ROLE_BINDINGS[phase]
         routing = dict(routing_context or {})
         root = Path(workdir)
         target_dir = Path(call_dir)
@@ -277,17 +271,17 @@ class RciPhaseRunner:
         instructions = build_instructions(phase=phase, workdir=root)
         methods = skill_refs(phase, workdir=root)
         allowed = tuple(
-            dict.fromkeys(
-                (*[ref for refs in normalized.values() for ref in refs], *methods)
-            )
+            dict.fromkeys((*[ref for refs in normalized.values() for ref in refs], *methods))
         )
         allowed_outputs = tuple(
             _relative_ref(target_dir / name, root) for name in output_names(phase, single_original=compact)
         )
         finding_dir = root / stage_ref(round_index, workdir=root) / "findings"
         output_path = target_dir / "output.json"
+        receipt_ref = _relative_ref(output_path, root)
         assembly_path = target_dir / "prompt_assembly.json"
         prompt_path = target_dir / "final_prompt.md"
+        prompt_ref = _relative_ref(prompt_path, root)
         checkpoint = target_dir / "completed_phase.json"
 
         assembly = json.loads(assembly_path.read_text()) if assembly_path.is_file() else None
@@ -352,7 +346,6 @@ class RciPhaseRunner:
         if checkpoint.is_file():
             cached = json.loads(checkpoint.read_text())
             outputs = cached["outputs"]
-            receipt_ref = _relative_ref(output_path, root)
             stopped = cached.get("budget_reason") == "RCI_EXPLORATION_BUDGET_EXHAUSTED"
             if stopped and (not exploration_seconds or set(outputs) - {_relative_ref(target_dir / "change.md", root)}):
                 raise RciPhaseError("invalid exploration budget checkpoint", phase=phase)
@@ -412,7 +405,7 @@ class RciPhaseRunner:
             (
                 ref
                 for ref, record in reversed(calls)
-                if record["source_prompt_ref"] == _relative_ref(prompt_path, root)
+                if record["source_prompt_ref"] == prompt_ref
             ),
             "",
         )
@@ -519,7 +512,7 @@ class RciPhaseRunner:
             refs = tuple(
                 dict.fromkeys(
                     (
-                        _relative_ref(output_path, root),
+                        receipt_ref,
                         *(
                             ref
                             for ref in allowed_outputs
@@ -531,16 +524,15 @@ class RciPhaseRunner:
             )
             _write_json(
                 checkpoint,
-                {
-                    "outputs": {ref: digest((root / ref).read_bytes()) for ref in refs},
-                },
+                {"outputs": {ref: digest((root / ref).read_bytes()) for ref in refs}},
             )
             accepted_result = RciPhaseResult(committed, refs)
             return accepted_result
 
-        role = SemanticRoleSpec(
+        spec = SemanticCallSpec(
             role=binding.role.lower(),
-            schema=lambda: receipt_schema,
+            semantic_schema=receipt_schema,
+            normalizer=normalizer,
             validator=receipt_errors,
             on_accept=accept_receipt,
             host_schema_version="rci_phase_call/v1",
@@ -551,6 +543,13 @@ class RciPhaseRunner:
         optional.update(background)
         primary = tuple(ref for ref in allowed if ref not in optional)
         archive = [ref for ref in allowed if ref in optional]
+        call_metadata = {
+            "agent_id": binding.role.lower(), "read_scope": "declared",
+            "target_contract_id": str(target_contract_id), "round_index": round_index,
+            "task_id": progress_context["task_id"], "parent_task_id": progress_context["parent_task_id"],
+            "output_ref": receipt_ref, "phase": binding.phase,
+            "receipt_correction_owner": "RCI_PHASE", "allowed_actions": list(actions),
+        }
         try:
             result = None
             if author_ref:
@@ -567,37 +566,25 @@ class RciPhaseRunner:
                 else:
                     result = _saved_call_result(root, author_ref)
             if result is None:
-                result = run_semantic_role(
+                result = self.semantic_call_fn(
                     self.llm,
                     final_prompt,
                     workdir=root,
                     call_name=_call_name(target_dir, suffix="semantic"),
                     input_refs=primary,
-                    semantic_call_fn=self.semantic_call_fn,
-                    role=role,
-                    normalizer=normalizer,
+                    spec=spec,
                     host_metadata={
-                        "agent_id": binding.role.lower(),
+                        **call_metadata,
                         **remaining_budget(),
                         "resume_from_call_ref": author_ref,
-                        "read_scope": "declared",
                         "graph_phase": True,
                         "archive_refs": archive,
-                        "target_contract_id": str(target_contract_id),
-                        "round_index": round_index,
-                        "task_id": progress_context["task_id"],
-                        "parent_task_id": progress_context["parent_task_id"],
-                        "output_ref": _relative_ref(output_path, root),
-                        "prompt_ref": _relative_ref(
-                            target_dir / "final_prompt.md", root
-                        ),
+                        "prompt_ref": prompt_ref,
                         "output_refs": list(allowed_outputs),
                         "phase": binding.phase,
                         "output_dirs": []
                         if phase in CRITICS
                         else [_relative_ref(finding_dir, root)],
-                        "receipt_correction_owner": "RCI_PHASE",
-                        "allowed_actions": list(actions),
                         "prompt_assembly_ref": _relative_ref(assembly_path, root),
                     },
                 )
@@ -665,15 +652,12 @@ class RciPhaseRunner:
                         continue
                     if payload.get(key) != value:
                         errors.append(
-                            {
-                                "stage": "receipt",
-                                "message": f"receipt correction changed {key}",
-                            }
+                            {"stage": "receipt", "message": f"receipt correction changed {key}"}
                         )
                 return errors
 
             correction_validator = correction_errors
-            result = run_semantic_role(
+            result = self.semantic_call_fn(
                 self.llm,
                 correction,
                 workdir=root,
@@ -681,23 +665,12 @@ class RciPhaseRunner:
                 input_refs=tuple(
                     dict.fromkeys((*correction_inputs, *drafts, *((raw_ref,) if raw_ref else ())))
                 ),
-                semantic_call_fn=self.semantic_call_fn,
-                role=role,
-                validator=correction_errors,
-                normalizer=normalizer,
+                spec=replace(spec, validator=correction_errors),
                 host_metadata={
-                    "agent_id": binding.role.lower(),
+                    **call_metadata,
                     **remaining_budget(),
-                    "read_scope": "declared",
                     **({"archive_refs": archive} if local_author else {}),
-                    "task_id": progress_context["task_id"],
-                    "parent_task_id": progress_context["parent_task_id"],
                     "stage_ref": stage_ref(round_index, workdir=root),
-                    "phase": binding.phase,
-                    "round_index": round_index,
-                    "target_contract_id": str(target_contract_id),
-                    "output_ref": _relative_ref(output_path, root),
-                    "receipt_correction_owner": "RCI_PHASE",
                     "receipt_correction": True,
                     "resume_from_call_ref": next(
                         (
@@ -707,21 +680,14 @@ class RciPhaseRunner:
                         ),
                         result.host["call_ref"],
                     ),
-                    "output_refs": [],
-                    "output_dirs": [],
-                    "parent_call_id": result.host["call_id"],
-                    "representation_correction_of": result.host["call_id"],
-                    "receipt_corrections": 1,
-                    "allowed_actions": list(actions),
+                    **correction_metadata(result),
                 },
             )
         if exploration_seconds and isinstance(result, SemanticInterfaceFailure) and any(
             row.get("error_code") == CALL_BUDGET_EXHAUSTED for row in result.diagnostics
         ):
             raise RciBudgetExhausted.exploration(root, target_dir)
-        if isinstance(
-            result, (SemanticInterfaceFailure, SemanticRepresentationFailure)
-        ):
+        if isinstance(result, (SemanticInterfaceFailure, SemanticRepresentationFailure)):
             raise RciPhaseError(
                 f"{binding.phase} did not return a usable artifact",
                 phase=binding.phase,
@@ -749,7 +715,7 @@ class RciPhaseRunner:
         update_agent_call_deliverable(
             root,
             call_id=str(result.host.get("call_id") or ""),
-            deliverable_ref=_relative_ref(output_path, root),
+            deliverable_ref=receipt_ref,
         )
         return accepted_result
 
@@ -779,9 +745,7 @@ def _refs(value: str | Path | Iterable[str | Path]) -> tuple[str, ...]:
         values: Iterable[str | Path] = (value,)
     else:
         values = value
-    return tuple(
-        dict.fromkeys(str(item).strip() for item in values if str(item).strip())
-    )
+    return tuple(dict.fromkeys(str(item).strip() for item in values if str(item).strip()))
 
 
 def _is_file_ref(root: Path, ref: str) -> bool:

@@ -14,11 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from pace.artifacts.workspace import RunWorkspace
-from pace.contracts.verification.decision import (
-    COMPACT_KERNEL_VERSION,
-    compact_relation_id,
-)
-from pace.runtime.json_values import one_or_many_dict_rows
+from pace.contracts.verification.decision import COMPACT_KERNEL_VERSION, compact_relation_id
+from pace.runtime.json_values import dict_rows
 
 
 def build_context_manifest(
@@ -43,33 +40,15 @@ def build_context_manifest(
     }
 
 
-def empty_search_progress(
-    *, target_contract_id: str, target_contract_ref: str
-) -> dict[str, Any]:
-    """Create the current scope's container for raw verifier evidence."""
-
-    return {
-        "target_contract_id": str(target_contract_id or ""),
-        "target_contract_ref": target_contract_ref,
-        "verified_relations": [],
-        "rejected_relations": [],
-        "current_blockers": [],
-    }
-
-
-def snapshot_verified_progress(workdir: Path, *, snapshot_ref: str) -> str:
+def snapshot_verified_progress(workdir: Path, *, snapshot_ref: str) -> None:
     """Freeze the parent's committed progress before its specialist tasks run."""
 
     root = Path(workdir)
-    snapshot = root / snapshot_ref
-    if snapshot.is_file():
-        return snapshot_ref
     current = root / "memory/verified_progress.json"
-    if not current.is_file():
-        return ""
+    if (root / snapshot_ref).is_file() or not current.is_file():
+        return
     workspace = RunWorkspace(root=root, problem_id="director-led")
     workspace.write_json(snapshot_ref, json.loads(current.read_text(encoding="utf-8")))
-    return snapshot_ref
 
 
 def relation_matches_kernel(root: Path, relation: dict, resolved: dict) -> bool:
@@ -89,7 +68,7 @@ def relation_matches_kernel(root: Path, relation: dict, resolved: dict) -> bool:
             )
         review = resolved[key]
         kernel = review["kernel"]
-        original = dict(one_or_many_dict_rows(kernel["relation_checks"])[index])
+        original = dict(dict_rows(kernel["relation_checks"], allow_single=True)[index])
         if kernel.get("schema_version") == COMPACT_KERNEL_VERSION:
             original["relation_id"] = compact_relation_id(original)
         return (
@@ -120,7 +99,7 @@ def stage_verified_progress(
         return ""
     verified = []
     rejected = []
-    for index, raw in enumerate(one_or_many_dict_rows(kernel.get("relation_checks"))):
+    for index, raw in enumerate(dict_rows(kernel.get("relation_checks"), allow_single=True)):
         row = deepcopy(raw)
         row.update(
             proof_id=binding["proof_id"],
@@ -154,16 +133,8 @@ def stage_verified_progress(
         "last_proof_id": binding["proof_id"],
         "last_proof_ref": binding["proof_ref"],
     }
-    RunWorkspace(root=Path(workdir), problem_id="director-led").write_json(
-        output_ref,
-        payload,
-    )
+    RunWorkspace(root=Path(workdir), problem_id="director-led").write_json(output_ref, payload)
     return output_ref
 
 
-__all__ = [
-    "build_context_manifest",
-    "empty_search_progress",
-    "snapshot_verified_progress",
-    "stage_verified_progress",
-]
+__all__ = ["build_context_manifest", "snapshot_verified_progress", "stage_verified_progress"]

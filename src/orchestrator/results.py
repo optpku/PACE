@@ -55,9 +55,7 @@ def refresh_findings_indexes(workdir: Path, *, incremental: bool = False, termin
             source = root / row["source_ref"]
             with source.open(encoding="utf-8") as manuscript:
                 title = next((line[2:].strip() for line in manuscript if line.startswith("# ")), source.name)
-            label = (
-                f"{row['finding_id']} · " if row["finding_id"] else "支撑材料或报告 · "
-            )
+            label = f"{row['finding_id']} · " if row["finding_id"] else "支撑材料或报告 · "
             original = Path(os.path.relpath(source, document.parent)).as_posix()
             verification = Path(
                 os.path.relpath(root / row["verification_ref"], document.parent)
@@ -110,15 +108,13 @@ def publish_stage_findings(
                 round_index=receipt["round_index"], publication=verdict["kernel"]["publication"],
             )
             continue
-        for ref in committed_finding_refs(root, result_ref):
+        for ref in committed_finding_refs(root, result_ref, result=result):
             draft = root / ref
             receipt = draft.with_suffix(".verification.json")
             if not receipt.is_file():
                 continue
             record = json.loads(receipt.read_text())
-            target = json.loads(
-                (root / work_ref(root, "input/target_contract.json")).read_text()
-            )
+            target = json.loads((root / work_ref(root, "input/target_contract.json")).read_text())
             check_finding_record(root, ref, target["contract_id"], record)
             if record["verdict"].get("stage_status") == "PASS":
                 assignment = json.loads((folder / "assignment/task.json").read_text())
@@ -141,11 +137,7 @@ def publish_terminal_report(ws: RunWorkspace, report: dict[str, Any], *, editor=
     """Publish terminal authority and retain cumulative verified findings."""
     refs = report["artifact_refs"]
     if report.get("operational_reason_code") == "finding_publication_incomplete":
-        report.update(
-            run_status="completed",
-            operational_failure_owner="",
-            operational_reason_code="",
-        )
+        report.update(run_status="completed", operational_failure_owner="", operational_reason_code="")
         report.pop("finding_publication_diagnostics", None)
     report["publication_status"] = (
         "REPORT_ONLY"
@@ -184,9 +176,7 @@ def publish_terminal_report(ws: RunWorkspace, report: dict[str, Any], *, editor=
                 publication=resolved["kernel"]["publication"],
             )
             refs["findings"] = refresh_findings_indexes(ws.root, terminal=report, editor=editor)
-            report["publication_status"] = (
-                "PUBLISHED" if published_ref else "NO_PUBLICATION"
-            )
+            report["publication_status"] = "PUBLISHED" if published_ref else "NO_PUBLICATION"
         except Exception as exc:
             report.update(
                 publication_status="INCOMPLETE",

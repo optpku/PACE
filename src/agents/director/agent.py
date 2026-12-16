@@ -9,13 +9,13 @@ correctness.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from pace.agents.director.rounds import _unique_strings
 from pace.agents.prompt_composer import render_role_task
-from pace.agents.roles import SemanticRoleSpec
 from pace.artifacts.workspace import work_ref
 from pace.contracts.research.director_protocol import (
     DIRECTOR_PROTOCOL_SCHEMA_VERSION,
@@ -42,6 +42,8 @@ from pace.runtime.prompts import (
     standard_research,
 )
 from pace.runtime.semantic import (
+    correction_metadata,
+    SemanticCallSpec,
     SemanticCallResult,
     SemanticRepresentationFailure,
     recover_rejected_receipt,
@@ -53,48 +55,13 @@ GLOBAL_DIRECTOR_ROLE = "global_research_director"
 GLOBAL_DIRECTOR_PROMPT_REF = "director/role.md"
 
 
-def build_global_director_prompt(
-    *,
-    workdir: Path,
-    target_contract_id: str = "",
-    input_refs: Iterable[str] = (),
-    control_context: str = "",
-) -> str:
-    """Render current Director task fields; fixed instructions live in AGENTS.md.
-
-    Only reference names and scheduling metadata are interpolated. Mathematical
-    artifacts remain files for the model to read, so this constructor cannot
-    silently summarize or alter the target.
-    """
-
-    refs = _unique_strings(input_refs)
-    reading_text = (
-        "\n".join(f"- `{ref}`" for ref in refs)
-        or "- browse the problem directory for relevant context"
-    )
-    specialist_text = load_prompt_template("director/catalog.md", workdir=workdir)
-    context = str(control_context or "").strip()
-    context_text = context if context else "No additional control context was supplied."
-    return render_role_task(
-        GLOBAL_DIRECTOR_PROMPT_REF,
-        workdir=workdir,
-        input_refs=reading_text,
-        turn_dir=work_ref(workdir),
-        target_contract_id=str(target_contract_id or ""),
-        control_context=context_text,
-        specialist_catalog=specialist_text,
-    )
-
-
 def run_global_director(
     *,
     llm: Any,
     workdir: Path,
-    prompt: str | None = None,
     target_contract_id: str = "",
-    input_refs: Iterable[str] = (),
     control_context: str = "",
-    decision_inputs: Mapping[str, Any] | None = None,
+    decision_inputs: Mapping[str, Any],
     on_accept: Callable[[dict[str, Any]], None] | None = None,
     survey_retrieval_enabled: bool = False,
     proof_states_remaining: int | None = None,
@@ -105,36 +72,23 @@ def run_global_director(
     semantic_call_fn: Callable[..., SemanticCallResult] = semantic_call,
     host_metadata: Mapping[str, Any] | None = None,
 ) -> SemanticCallResult:
-    """Run one Global Director call and return the shared semantic result.
-
-    Supplying ``prompt`` is useful when the runtime has already assembled additional
-    run-local context. If it is omitted, the packaged static prompt is rendered
-    from suggested reading paths. No Prompt Composer
-    call is made here.
-    """
-
-    if decision_inputs is None:
-        from pace.agents.director.context import director_decision_inputs
-
-        decision_inputs = director_decision_inputs(Path(workdir), input_refs)
+    """Prepare the Director's task from the committed decision inputs and run it."""
     graph_mode = research_graph_mode(workdir)
     methods_only = graph_mode == "methods"
     rolling = refill and bool(graph_mode)
     memory_enabled = decision_inputs["memory_enabled"]
     index_ref = skill_index_ref(workdir)
-    refs = _unique_strings(
-        (*decision_inputs["required_refs"], *((index_ref,) if index_ref else ()))
-    )
+    refs = _unique_strings((*decision_inputs["required_refs"], *((index_ref,) if index_ref else ())))
     archives = tuple(ref for ref in decision_inputs["archive_refs"] if ref not in refs)
-    final_prompt = (
-        str(prompt)
-        if prompt is not None
-        else build_global_director_prompt(
-            workdir=workdir,
-            target_contract_id=target_contract_id,
-            input_refs=refs,
-            control_context=control_context,
-        )
+    final_prompt = render_role_task(
+        GLOBAL_DIRECTOR_PROMPT_REF,
+        workdir=workdir,
+        input_refs="\n".join(f"- `{ref}`" for ref in refs)
+        or "- browse the problem directory for relevant context",
+        turn_dir=work_ref(workdir),
+        target_contract_id=str(target_contract_id or ""),
+        control_context=str(control_context or "").strip() or "No additional control context was supplied.",
+        specialist_catalog=load_prompt_template("director/catalog.md", workdir=workdir),
     )
 
     if not rolling and decision_inputs.get("accepted_candidate_ref"):
@@ -186,22 +140,14 @@ def run_global_director(
         final_prompt += render_prompt_template(
             "director/survey_budget.md", workdir=workdir, remaining=survey_remaining
         )
-    rounds = (
-        "no separate cap"
-        if research_rounds_remaining is None
-        else str(research_rounds_remaining)
-    )
-    proof_states = (
-        "not supplied"
-        if proof_states_remaining is None
-        else str(proof_states_remaining)
-    )
     final_prompt += render_prompt_template(
-        "director/budget.md", workdir=workdir, proof_states=proof_states, rounds=rounds
+        "director/budget.md", workdir=workdir,
+        proof_states="not supplied" if proof_states_remaining is None else str(proof_states_remaining),
+        rounds="no separate cap" if research_rounds_remaining is None else str(research_rounds_remaining),
     )
 
     standard = standard_research(workdir)
-    scoped = memory_enabled and scope_aware_dispatch(workdir)
+    scoped = memory_enabled and standard and scope_aware_dispatch(workdir)
     open_nodes = decision_inputs.get("open_obligations", {})
     obligation_branches = decision_inputs.get("obligation_branches", {
         **open_nodes, **decision_inputs.get("other_obligation_branches", {}),
@@ -282,6 +228,9 @@ def run_global_director(
             return bool(branch_routes.get(branch_id))
         return bool(decision_inputs["route"])
 
+    def diagnostic(pointer: str, code: str, message: str) -> dict[str, str]:
+        return {"stage": "director_protocol", "json_pointer": pointer, "reason_code": code, "message": message}
+
     def validate(payload: dict[str, Any]) -> list[dict[str, Any]]:
         issues = []
         try:
@@ -291,28 +240,24 @@ def run_global_director(
         except DirectorProtocolError as exc:
             issues.append(exc)
         else:
-            try:
-                validate_director_stop(
-                    decision,
-                    reserve_for_assembly=reserve_for_assembly,
-                    proof_states_remaining=proof_states_remaining,
-                    research_rounds_remaining=research_rounds_remaining,
-                )
-            except DirectorProtocolError as exc:
-                issues.append(exc)
-            issues.extend(director_dispatch_budget_errors(
-                decision,
+            budget = dict(
                 proof_states_remaining=proof_states_remaining,
                 research_rounds_remaining=research_rounds_remaining,
                 reserve_for_assembly=reserve_for_assembly,
-            ))
+            )
+            try:
+                validate_director_stop(decision, **budget)
+            except DirectorProtocolError as exc:
+                issues.append(exc)
+            issues.extend(director_dispatch_budget_errors(decision, **budget))
             tasks = (decision, *decision.parallel_tasks)
             surveys = [
                 (task, "" if index == 0 else f"parallel_tasks/{index - 1}/")
                 for index, task in enumerate(tasks)
                 if task.action.value == "DISPATCH" and task.agent_id == "survey"
             ]
-            if scoped and sum(t.agent_id == "prover" for t in tasks) > 1:
+            provers = [(i, t) for i, t in enumerate(tasks) if t.agent_id == "prover"]
+            if scoped and len(provers) > 1:
                 issues.append(DirectorProtocolError(
                     "Combine whole-target coverage in one Prover ticket. An independent local proof can be a companion.",
                     field="parallel_tasks", related_fields=("prompt_brief", "input_refs", "change_refs", "rationale"),
@@ -325,11 +270,11 @@ def run_global_director(
                         related_fields=("prompt_brief", "input_refs", "rationale"),
                     )
                 )
-            if incumbent and any(task.agent_id == "prover" for task in tasks):
+            if incumbent and provers:
                 previous_ref = Path(incumbent).with_name("director_decision.json")
                 previous_ticket = json.loads((Path(workdir) / previous_ref).read_text())
-                for i, task in enumerate(tasks):
-                    if (task.agent_id == "prover" and _same_work_order(task, previous_ticket)
+                for i, task in provers:
+                    if (_same_work_order(task, previous_ticket)
                         and set(task.obligation_ids) == set(previous_ticket.get("obligation_ids", ()))
                         and task.branch_id == previous_ticket.get("branch_id", "")):
                         issues.append(DirectorProtocolError(
@@ -340,9 +285,7 @@ def run_global_director(
                                     if key not in {"action", "parallel_tasks"}),
                         ))
             if needs_scope_question:
-                for i, task in enumerate(tasks):
-                    if task.agent_id != "prover":
-                        continue
+                for i, task in provers:
                     if direct_proof and task.next_step_kind == "DIRECT_PROOF" and task.rationale.strip():
                         continue
                     purposes = {"REASSESS", "COMPLETE_TARGET"} if scoped else {"REASSESS"}
@@ -376,11 +319,7 @@ def run_global_director(
                 for task, prefix in surveys:
                     repeated = _repeated_survey_assignment(Path(workdir), task)
                     if repeated or (not scoped and not task.rationale):
-                        repeat_note = (
-                            f"The same Survey work order already ran in {repeated}. "
-                            if repeated
-                            else ""
-                        )
+                        repeat_note = f"The same Survey work order already ran in {repeated}. " if repeated else ""
                         issues.append(
                             DirectorProtocolError(
                                 repeat_note
@@ -388,12 +327,9 @@ def run_global_director(
                                 "source need permitted by this turn's Survey guide, and the proof "
                                 "decision it could change. Reuse an available result when sufficient.",
                                 field=prefix + "rationale",
-                                related_fields=(
-                                    prefix + "agent_id",
-                                    prefix + "prompt_brief",
-                                    prefix + "input_refs",
-                                    prefix + "change_refs",
-                                ),
+                                related_fields=tuple(prefix + key for key in (
+                                    "agent_id", "prompt_brief", "input_refs", "change_refs",
+                                )),
                             )
                         )
             if memory_enabled:
@@ -408,12 +344,7 @@ def run_global_director(
                         if not methods_only and not task.branch_id.strip():
                             missing.append("branch_id")
                         for field in missing:
-                            issues.append(
-                                DirectorProtocolError(
-                                    f"Missing dispatch field: {field}",
-                                    field=prefix + field,
-                                )
-                            )
+                            issues.append(DirectorProtocolError(f"Missing dispatch field: {field}", field=prefix + field))
                     scope_errors = tuple(director_obligation_errors(
                         task, decision_inputs, root=workdir,
                     ))
@@ -440,32 +371,16 @@ def run_global_director(
                                 "mathematical step toward the target or cite new evidence that "
                                 "changes this test.",
                                 field=prefix + "prompt_brief",
-                                related_fields=(
-                                    prefix + "agent_id",
-                                    prefix + "research_operation",
-                                    prefix + "research_problem_ref",
-                                    prefix + "input_refs",
-                                    prefix + "change_refs",
-                                ),
+                                related_fields=tuple(prefix + key for key in (
+                                    "agent_id", "research_operation", "research_problem_ref", "input_refs", "change_refs",
+                                )),
                             )
                         )
-            issues.extend(
-                director_reference_errors(
-                    decision, Path(workdir), require_bindings=memory_enabled
-                )
-            )
-        diagnostics = []
-        for issue in issues:
-            for field in (issue.field, *issue.related_fields):
-                diagnostics.append(
-                    {
-                        "stage": "director_protocol",
-                        "json_pointer": "/" + field,
-                        "reason_code": "director_decision_invalid",
-                        "message": str(issue),
-                    }
-                )
-        return diagnostics
+            issues.extend(director_reference_errors(decision, Path(workdir), require_bindings=memory_enabled))
+        return [
+            diagnostic("/" + field, "director_decision_invalid", str(issue))
+            for issue in issues for field in (issue.field, *issue.related_fields)
+        ]
 
     metadata = {
         "target_contract_id": str(target_contract_id or ""),
@@ -474,13 +389,11 @@ def run_global_director(
         "receipt_correction_owner": "DIRECTOR",
         **dict(host_metadata or {}),
     }
-    metadata["archive_refs"] = list(
-        _unique_strings((*archives, *metadata.get("archive_refs", ())))
-    )
-    spec = SemanticRoleSpec(
+    metadata["archive_refs"] = list(_unique_strings((*archives, *metadata.get("archive_refs", ()))))
+    spec = SemanticCallSpec(
         role=GLOBAL_DIRECTOR_ROLE,
         on_accept=on_accept,
-        schema=lambda: schema,
+        semantic_schema=schema,
         host_schema_version="research_director_decision/v3"
         if memory_enabled
         else DIRECTOR_PROTOCOL_SCHEMA_VERSION,
@@ -579,7 +492,7 @@ def run_global_director(
             final_prompt,
             workdir=Path(workdir),
             call_name=call_name,
-            spec=spec.call_spec(normalizer=normalizer, validator=validate),
+            spec=replace(spec, normalizer=normalizer, validator=validate),
             input_refs=refs,
             host_metadata=metadata,
         )
@@ -595,10 +508,7 @@ def run_global_director(
     if result.payload:
         # Transport/schema rejection can precede cross-field validation.
         # Diagnose both before choosing which original fields to protect.
-        for row in (
-            *validate_semantic_payload(result.payload, schema),
-            *validate(result.payload),
-        ):
+        for row in (*validate_semantic_payload(result.payload, schema), *validate(result.payload),):
             if row not in diagnostics:
                 diagnostics.append(row)
     invalid = {row["json_pointer"] for row in diagnostics if row.get("json_pointer")}
@@ -619,42 +529,21 @@ def run_global_director(
     def validate_correction(payload: dict[str, Any]) -> list[dict[str, Any]]:
         diagnostics = validate(payload)
         if next_author and payload.get("agent_id") != next_author:
-            diagnostics.append({
-                "stage": "director_protocol",
-                "json_pointer": "/agent_id",
-                "reason_code": "director_assembly_needs_committed_work",
-                "message": f"Dispatch the selected {next_author} task first so Prover can use its result.",
-            })
+            diagnostics.append(diagnostic(
+                "/agent_id", "director_assembly_needs_committed_work",
+                f"Dispatch the selected {next_author} task first so Prover can use its result.",
+            ))
         if false_budget_stop and payload.get("action") != "DISPATCH":
-            diagnostics.append(
-                {
-                    "stage": "director_protocol",
-                    "json_pointer": "/action",
-                    "reason_code": "director_false_budget_stop",
-                    "message": "An incorrect budget stop needs a bounded dispatch, not a relabeled STOP.",
-                }
-            )
+            diagnostics.append(diagnostic(
+                "/action", "director_false_budget_stop",
+                "An incorrect budget stop needs a bounded dispatch, not a relabeled STOP.",
+            ))
 
         def preserve(before, after, pointer=""):
-            keys = (
-                ("action",)
-                if before.get("action") == "STOP"
-                else (
-                    "action",
-                    "agent_id",
-                    "prompt_brief",
-                    "research_operation",
-                    "research_problem_ref",
-                    "parallel_tasks",
-                    "obligation_ids",
-                    "branch_id",
-                    "next_step_kind",
-                    "change_refs",
-                    "review_uses",
-                    "stop_reason",
-                    "input_refs",
-                    "archive_refs",
-                )
+            keys = ("action",) if before.get("action") == "STOP" else (
+                "action", "agent_id", "prompt_brief", "research_operation", "research_problem_ref",
+                "parallel_tasks", "obligation_ids", "branch_id", "next_step_kind", "change_refs",
+                "review_uses", "stop_reason", "input_refs", "archive_refs",
             )
             for key in keys:
                 if key not in before:
@@ -688,14 +577,10 @@ def run_global_director(
                 ):
                     continue
                 if current != value:
-                    diagnostics.append(
-                        {
-                            "stage": "director_protocol",
-                            "json_pointer": path,
-                            "reason_code": "director_correction_changed_intent",
-                            "message": "Receipt correction changed a valid scheduling choice.",
-                        }
-                    )
+                    diagnostics.append(diagnostic(
+                        path, "director_correction_changed_intent",
+                        "Receipt correction changed a valid scheduling choice.",
+                    ))
 
         preserve(result.payload, payload)
         return diagnostics
@@ -726,16 +611,9 @@ def run_global_director(
         correction + json.dumps(diagnostics, ensure_ascii=False),
         workdir=Path(workdir),
         call_name=call_name + "_receipt_correction",
-        spec=spec.call_spec(normalizer=normalizer, validator=validate_correction),
+        spec=replace(spec, normalizer=normalizer, validator=validate_correction),
         input_refs=(*refs, raw_ref),
-        host_metadata={
-            **metadata,
-            "parent_call_id": result.host["call_id"],
-            "representation_correction_of": result.host["call_id"],
-            "receipt_corrections": 1,
-            "output_refs": [],
-            "output_dirs": [],
-        },
+        host_metadata=correction_metadata(result, metadata),
     )
 
 
@@ -796,12 +674,7 @@ def _normalize_parallel_purpose(payload: dict[str, Any]) -> dict[str, Any]:
     return {**payload, "parallel_tasks": companions}
 
 
-__all__ = [
-    "GLOBAL_DIRECTOR_PROMPT_REF",
-    "GLOBAL_DIRECTOR_ROLE",
-    "build_global_director_prompt",
-    "run_global_director",
-]
+__all__ = ["GLOBAL_DIRECTOR_PROMPT_REF", "GLOBAL_DIRECTOR_ROLE", "run_global_director"]
 
 
 def build_instructions(*, workdir: Path, resources: Path) -> str:

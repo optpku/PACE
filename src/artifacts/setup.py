@@ -6,12 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .workspace import (
-    _write_json_atomic,
-    current_turn,
-    path_has_symlink_component,
-    work_ref,
-)
+from .workspace import _write_json_atomic, current_turn, path_has_symlink_component, work_ref
 
 SETUP_PHASES = {"RESOURCES", "HANDOFF", "ORIENTATION", "CONTEXT", "READY"}
 
@@ -36,13 +31,9 @@ def load_setup(root: Path) -> dict[str, Any] | None:
         or not isinstance(state.get("problem_text"), str)
     ):
         raise ValueError("invalid initialization checkpoint")
-    literal = (Path(root) / work_ref(root, "input/problem.md")).read_text(
-        encoding="utf-8"
-    )
+    literal = (Path(root) / work_ref(root, "input/problem.md")).read_text(encoding="utf-8")
     if literal != state["problem_text"]:
-        raise ValueError(
-            "problem text changed after initialization was committed; start a new turn"
-        )
+        raise ValueError("problem text changed after initialization was committed; start a new turn")
     policy = state["policy"]
     cap = policy.get("max_proof_states")
     if (

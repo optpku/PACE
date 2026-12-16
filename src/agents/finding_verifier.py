@@ -5,12 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from pace.agents.prompt_composer import render_role_task
-from pace.agents.roles import SemanticRoleSpec, run_semantic_role
-from pace.artifacts.results import (
-    FINDINGS_CATALOG_REF,
-    finding_entries,
-    publication_archive_refs,
-)
+from pace.artifacts.results import FINDINGS_CATALOG_REF, finding_entries, publication_archive_refs
 from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material
 from pace.contracts.research.memory import commissioned_scope_ref
 from pace.contracts.verification.decision import validate_publication
@@ -21,8 +16,9 @@ from pace.runtime.prompts import (
     standard_workflow,
     render_prompt_template,
 )
-from pace.runtime.schema import array_of, closed_object, open_object
+from pace.runtime.schema import BOOLEAN, STRING, array_of, closed_object, open_object
 from pace.runtime.semantic import (
+    SemanticCallSpec,
     SemanticCallResult,
     StructuredSemanticResult,
     semantic_call,
@@ -80,28 +76,23 @@ def verify_finding(
             workdir=workdir,
             value_1=json.dumps(request, ensure_ascii=False),
         )
-        prompt += render_prompt_template(
-            "finding_verifier/application_task.md", workdir=workdir
-        )
-    return run_semantic_role(
+        prompt += render_prompt_template("finding_verifier/application_task.md", workdir=workdir)
+    return semantic_call(
         llm,
         prompt,
         workdir=workdir,
         call_name=f"finding_verifier_{round_index:04d}_{Path(draft_ref).stem}",
-        role=SemanticRoleSpec(
+        spec=SemanticCallSpec(
             role="finding_verifier",
-            schema=lambda: _finding_receipt_schema(request),
+            semantic_schema=_finding_receipt_schema(request),
             host_schema_version="finding_verification",
             authority="MathVerifierKernel",
             fatal_scope="CALL",
-            validator=lambda payload: validate_finding_application(
-                payload, request, workdir
-            ),
+            normalizer=_normalize_finding_publication,
+            validator=lambda payload: validate_finding_application(payload, request, workdir),
             on_accept=on_accept,
         ),
         input_refs=input_refs,
-        semantic_call_fn=semantic_call,
-        normalizer=_normalize_finding_publication,
         host_metadata={
             "agent_id": "finding_verifier",
             "round_index": round_index,
@@ -111,9 +102,7 @@ def verify_finding(
             **(
                 {
                     "purpose": "APPLICATION",
-                    "application_keys": [
-                        item["application_key"] for item in request["applications"]
-                    ],
+                    "application_keys": [item["application_key"] for item in request["applications"]],
                 }
                 if request
                 else {}
@@ -405,38 +394,15 @@ def _verify_compact(
             errors.append({"reason_code": "addendum_cannot_replace_base", "json_pointer": "/publication",
                            "message": "An addendum may update only its current standalone base finding; otherwise use CREATE or NONE."})
         if not payload["summary"].strip():
-            errors.append(
-                {
-                    "reason_code": "missing_mathematical_reason",
-                    "json_pointer": "/summary",
-                }
-            )
+            errors.append({"reason_code": "missing_mathematical_reason", "json_pointer": "/summary"})
         for index, row in enumerate(checks):
             if not row["reason"].strip():
-                errors.append(
-                    {
-                        "reason_code": "missing_mathematical_reason",
-                        "json_pointer": f"/application_checks/{index}/reason",
-                    }
-                )
-        if numbered and {row["application"] for row in checks} != set(numbered):
-            errors.append(
-                {
-                    "reason_code": "invalid_application_review",
-                    "json_pointer": "/application_checks",
-                }
-            )
-        if (
-            not publication
-            and "publication" in payload
-            and publication_decision.get("action") != "NONE"
-        ):
-            errors.append(
-                {
-                    "reason_code": "application_only_publication",
-                    "json_pointer": "/publication",
-                }
-            )
+                errors.append({
+                    "reason_code": "missing_mathematical_reason",
+                    "json_pointer": f"/application_checks/{index}/reason",
+                })
+        invalid = numbered and {row["application"] for row in checks} != set(numbered)
+        _check_review_permissions(errors, invalid, publication or "publication" not in payload, publication_decision)
         return errors
 
     def normalize(payload):
@@ -456,14 +422,7 @@ def _verify_compact(
             item = numbered[row["application"]]
             checks.append(
                 {
-                    **{
-                        key: item[key]
-                        for key in (
-                            "application_key",
-                            "obligation_id",
-                            "obligation_version",
-                        )
-                    },
+                    **{key: item[key] for key in ("application_key", "obligation_id", "obligation_version")},
                     "status": row["status"],
                     **({"scope_ref": scope_ref} if (scope_ref := commissioned_scope_ref(item)) else {}),
                     "reuse_authorized": row["status"] == "APPLICABLE",
@@ -494,30 +453,27 @@ def _verify_compact(
                 + "\n",
             )
             if validate_finding_application(verdict, request, workdir):
-                raise ValueError(
-                    "could not bind the compact review to its application scopes"
-                )
+                raise ValueError("could not bind the compact review to its application scopes")
         if on_accept:
             on_accept(verdict)
 
     # Limit read scope to the fixed evidence and related publication sources.
-    result = run_semantic_role(
+    result = semantic_call(
         llm,
         prompt,
         workdir=workdir,
         call_name=f"finding_verifier_{round_index:04d}_{Path(draft_ref).stem}",
-        role=SemanticRoleSpec(
+        spec=SemanticCallSpec(
             role="finding_verifier",
-            schema=lambda: schema,
+            semantic_schema=schema,
             host_schema_version="finding_verification",
             authority="MathVerifierKernel",
             fatal_scope="CALL",
+            normalizer=normalize_receipt,
             validator=validate,
             on_accept=accept,
         ),
         input_refs=tuple(dict.fromkeys((draft_ref, *refs))),
-        semantic_call_fn=semantic_call,
-        normalizer=normalize_receipt,
         host_metadata={
             "agent_id": "finding_verifier",
             "round_index": round_index,
@@ -541,25 +497,19 @@ def _verify_compact(
 def _finding_receipt_schema(request=None):
     check = open_object(
         {
-            "application_key": {"type": "string"},
-            "obligation_id": {"type": "string"},
-            "obligation_version": {"type": "string"},
+            "application_key": STRING,
+            "obligation_id": STRING,
+            "obligation_version": STRING,
             "status": {"type": "string", "enum": ["APPLICABLE", "NOT_ESTABLISHED", "VERIFIER_ERROR"]},
-            "reuse_authorized": {"type": "boolean"},
-            "review_ref": {"type": "string"},
+            "reuse_authorized": BOOLEAN,
+            "review_ref": STRING,
         }
     )
     check["required"] = list(check["properties"])
-    checks = array_of(check)
-    if request:
-        count = len(request["applications"])
-        checks.update(minItems=count, maxItems=count)
+    count = len(request["applications"]) if request else None
     schema = open_object(
         {
-            "stage_status": {
-                "type": "string",
-                "enum": ["PASS", "MATH_FAIL", "VERIFIER_ERROR"],
-            },
+            "stage_status": {"type": "string", "enum": ["PASS", "MATH_FAIL", "VERIFIER_ERROR"]},
             "summary": {
                 "type": "string",
                 "description": "State the exact checked claim, hypotheses and scope for standalone reuse.",
@@ -574,14 +524,21 @@ def _finding_receipt_schema(request=None):
             "publication": open_object(
                 {
                     "action": {"type": "string", "enum": ["CREATE", "UPDATE", "NONE"]},
-                    "finding_ref": {"type": "string"},
+                    "finding_ref": STRING,
                 }
             ),
-            "application_checks": checks,
+            "application_checks": array_of(check, min_items=count, max_items=count),
         }
     )
     schema["required"] = ["stage_status", *(["application_checks"] if request else [])]
     return schema
+
+
+def _check_review_permissions(errors, invalid_checks, can_publish, publication):
+    if invalid_checks:
+        errors.append({"reason_code": "invalid_application_review", "json_pointer": "/application_checks"})
+    if not can_publish and publication.get("action") != "NONE":
+        errors.append({"reason_code": "application_only_publication", "json_pointer": "/publication"})
 
 
 def validate_finding_application(payload, request, workdir):
@@ -620,48 +577,23 @@ def validate_finding_application(payload, request, workdir):
         ):
             valid = False
         seen.add(key)
-    if not valid or seen != set(expected):
-        errors.append(
-            {
-                "reason_code": "invalid_application_review",
-                "json_pointer": "/application_checks",
-            }
-        )
-    if (
-        not request["publication_requested"]
-        and _as_dict(payload.get("publication")).get("action") != "NONE"
-    ):
-        errors.append(
-            {
-                "reason_code": "application_only_publication",
-                "json_pointer": "/publication",
-            }
-        )
+    _check_review_permissions(
+        errors, not valid or seen != set(expected), request["publication_requested"], _as_dict(payload.get("publication")),
+    )
     from pace.contracts.research.memory import public_file
 
     try:
         if not public_file(workdir, request["review_ref"]).read_text().strip():
             raise ValueError("empty review")
     except (ValueError, OSError):
-        errors.append(
-            {
-                "reason_code": "missing_application_review",
-                "json_pointer": "/application_checks",
-            }
-        )
+        errors.append({"reason_code": "missing_application_review", "json_pointer": "/application_checks"})
     return errors
 
 
-def build_instructions(
-    *, workdir: Path, resources: Path, mode: str | None = None
-) -> str:
+def build_instructions(*, workdir: Path, resources: Path) -> str:
     from pace.agents.prompt_composer import compose_instructions
 
-    refs = (
-        "finding_verifier/role.md",
-        "shared/findings_identity.md",
-        "kernel/publication.md",
-    )
+    refs = ("finding_verifier/role.md", "shared/findings_identity.md", "kernel/publication.md",)
     if scoped_finding_review(workdir):
         refs = ("finding_verifier/scoped_review.md",)
     increment_ref = "finding_verifier/local_increment.md"
@@ -724,12 +656,12 @@ def review_argument(*, llm, workdir, draft_ref, input_refs, round_index, on_acce
         "stage_status": {"type": "string", "enum": ["PASS", "MATH_FAIL"]},
         "summary": {"type": "string", "minLength": 1},
     }, required=("stage_status", "summary"))
-    return run_semantic_role(
+    return semantic_call(
         llm, prompt, workdir=workdir, call_name=f"consultation_{round_index:04d}_{Path(draft_ref).stem}",
-        role=SemanticRoleSpec(role="finding_verifier", schema=lambda: schema,
+        spec=SemanticCallSpec(role="finding_verifier", semantic_schema=schema,
                               host_schema_version="consultation/v1", authority="FEEDBACK_ONLY",
                               fatal_scope="CALL", on_accept=on_accept),
-        input_refs=input_refs, semantic_call_fn=semantic_call,
+        input_refs=input_refs,
         host_metadata={"round_index": round_index, "agent_id": "finding_verifier",
                        "read_scope": "declared", "purpose": "CONSULTATION", "draft_ref": draft_ref},
     )

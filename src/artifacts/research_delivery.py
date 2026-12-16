@@ -31,9 +31,7 @@ def project_reporter_delivery(root: Path, folder: Path, saved: dict) -> None:
         original = delta["change_ref"]
         summary += f"\n\nOriginal: [{Path(original).name}]({os.path.relpath(original, folder)})."
     projections = {
-        "research_delta.json": json.dumps(
-            saved["payload"]["delta"], ensure_ascii=False, indent=2
-        )
+        "research_delta.json": json.dumps(saved["payload"]["delta"], ensure_ascii=False, indent=2)
         + "\n",
         "progress.md": "# Research progress\n\n" + summary + "\n",
     }

@@ -75,13 +75,17 @@ def run_session(root: Path, *, config=None, writing_request_ref: str = ""):
             key: str(value) if isinstance(value, Path) else value
             for key, value in asdict(config).items()
         }
-    for name, key in (
-        ("state/research_execution_policy.json", "policy"),
-        ("resources/manifest.json", "resources"),
-    ):
-        path = root / work_ref(root, name)
-        if path.is_file():
-            row[key] = json.loads(path.read_text(encoding="utf-8"))
+
+    def refresh_policy():
+        for name, key in (
+            ("state/research_execution_policy.json", "policy"),
+            ("resources/manifest.json", "resources"),
+        ):
+            path = root / work_ref(root, name)
+            if path.is_file():
+                row[key] = json.loads(path.read_text(encoding="utf-8"))
+
+    refresh_policy()
     if rows and rows[-1].get("ended_at"):
         row["gap_since_previous_session_seconds"] = max(
             0,
@@ -115,13 +119,7 @@ def run_session(root: Path, *, config=None, writing_request_ref: str = ""):
         raise
     finally:
         try:
-            for name, key in (
-                ("state/research_execution_policy.json", "policy"),
-                ("resources/manifest.json", "resources"),
-            ):
-                path = root / work_ref(root, name)
-                if path.is_file():
-                    row[key] = json.loads(path.read_text(encoding="utf-8"))
+            refresh_policy()
             row.update(
                 ended_at=datetime.now(timezone.utc).isoformat(),
                 elapsed_seconds=time.monotonic() - started,

@@ -9,11 +9,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from pace.artifacts.workspace import (
-    _write_json_atomic,
-    path_has_symlink_component,
-    work_ref,
-)
+from pace.artifacts.workspace import _write_json_atomic, path_has_symlink_component, work_ref
 
 _ORIGINALS_MUTEX = threading.RLock()
 
@@ -93,9 +89,7 @@ class protected_inputs:
             # The publisher can replace the current reading view between calls.
             # Its bound manuscript and verification remain immutable originals.
             fixed.append(self.root / row["ref"])
-            critical.extend(
-                self.root / row[key] for key in ("source_ref", "verification_ref")
-            )
+            critical.extend(self.root / row[key] for key in ("source_ref", "verification_ref"))
         terminal = self.root / work_ref(root, "final_report.json")
         if terminal.is_file():
             report = json.loads(terminal.read_text(encoding="utf-8"))
@@ -118,9 +112,7 @@ class protected_inputs:
                     directory / name
                     for name in ("verification_inputs.json", "final_result.json")
                 )
-        originals = {
-            path.resolve(): path for path in fixed if path.is_file()
-        }
+        originals = {path.resolve(): path for path in fixed if path.is_file()}
         # Concurrent calls share one immutable original for Host-owned targets
         # and accepted evidence. A later call must not bless an earlier edit.
         directory = self.root / work_ref(root, "state/protected_originals")
@@ -192,12 +184,8 @@ class protected_inputs:
             saved.with_suffix(".diff").write_text(
                 "".join(
                     difflib.unified_diff(
-                        original.decode("utf-8", errors="backslashreplace").splitlines(
-                            keepends=True
-                        ),
-                        modified.decode("utf-8", errors="backslashreplace").splitlines(
-                            keepends=True
-                        ),
+                        original.decode("utf-8", errors="backslashreplace").splitlines(keepends=True),
+                        modified.decode("utf-8", errors="backslashreplace").splitlines(keepends=True),
                         fromfile=str(path),
                         tofile="rejected modified input",
                     )
@@ -219,9 +207,7 @@ class protected_inputs:
         self.manifest.update(status="CLOSED", restored_paths=changed)
         self._save()
         if changed:
-            raise InputModifiedError(
-                "Input files were modified and restored: " + ", ".join(changed)
-            )
+            raise InputModifiedError("Input files were modified and restored: " + ", ".join(changed))
 
 
 def recover_open_input_snapshots(root: Path) -> None:
@@ -230,9 +216,9 @@ def recover_open_input_snapshots(root: Path) -> None:
 
     root = Path(root).resolve()
     seen = set()
-    for event in reversed(read_events(root)):
+    for event in reversed(read_events(root, kind="SEMANTIC_CALL_STARTED")):
         ref = event.get("call_ref", "")
-        if event["event_kind"] != "SEMANTIC_CALL_STARTED" or not ref or ref in seen:
+        if not ref or ref in seen:
             continue
         seen.add(ref)
         directory = (root / ref).parent

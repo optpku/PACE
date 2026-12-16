@@ -21,12 +21,7 @@ from pace.artifacts.results import (
     publication_archive_refs,
     relocate_links,
 )
-from pace.artifacts.workspace import (
-    _write_json_atomic,
-    is_call_path,
-    is_rci_critic_material,
-    work_ref,
-)
+from pace.artifacts.workspace import _write_json_atomic, is_call_path, is_rci_critic_material, work_ref
 from pace.runtime.prompts import scoped_finding_review, standard_research, standard_workflow
 from pace.runtime.semantic import SemanticInterfaceFailure, StructuredSemanticResult
 
@@ -66,11 +61,6 @@ def pending_finding_checks(workdir: Path) -> bool:
     for result_ref in state.get("completed_result_refs", []):
         if Path(result_ref).name != "agent_result.json":
             continue
-        if (
-            json.loads((Path(workdir) / result_ref).read_text()).get("status")
-            != "SUCCEEDED"
-        ):
-            continue
         for ref in committed_finding_refs(Path(workdir), result_ref):
             path = (Path(workdir) / ref).with_suffix(".verification.json")
             if not path.is_file():
@@ -81,9 +71,7 @@ def pending_finding_checks(workdir: Path) -> bool:
     return False
 
 
-def _manuscript_sources(
-    root: Path, draft_ref: str, declared, *, read_links=True
-) -> list[str]:
+def _manuscript_sources(root: Path, draft_ref: str, declared, *, read_links=True) -> list[str]:
     """Collect references made by the manuscript or its author, once."""
     from pace.contracts.research.memory import public_file
 
@@ -227,7 +215,7 @@ def _sibling_evidence(root, argument, target_id):
     if result.get("status") != "SUCCEEDED":
         return [], {}
     folder = Path(owner).parent
-    nominated = committed_finding_refs(root, owner)
+    nominated = committed_finding_refs(root, owner, result=result)
     originals = [
         *nominated, *result.get("manuscript_refs", ()),
         *(r for r in result.get("published_refs", ()) if Path(r).parent == folder / "findings"),
@@ -284,7 +272,7 @@ def check_stage_findings(
 
     root = Path(workdir).resolve()
     compact = standard_workflow(root)
-    comparison_refs = [
+    comparison_refs = [] if compact else [
         ref
         for ref in (FINDINGS_INDEX_REF, FINDINGS_CATALOG_REF, FINDINGS_ARCHIVE_REF)
         if (root / ref).is_file()
@@ -292,61 +280,36 @@ def check_stage_findings(
     # A manuscript may be nominated by a different handoff from the one
     # proposing its application. Resolve publication work before either review.
     findings = {}
+    statement = work_ref(root, "input/problem.md"), work_ref(root, "input/target_contract.json")
     for result_ref in dict.fromkeys(completed_result_refs):
         if Path(result_ref).name != "agent_result.json":
             continue
-        drafts = committed_finding_refs(root, result_ref)
+        result = json.loads((root / result_ref).read_text())
+        drafts = committed_finding_refs(root, result_ref, result=result)
         if not drafts:
             continue
-        result = json.loads((root / result_ref).read_text())
-        if result.get("status") != "SUCCEEDED":
-            continue
-        assignment = json.loads(
-            (root / Path(result_ref).parent / "assignment/task.json").read_text()
-        )
-        for draft_ref in drafts:
-            findings.setdefault(
-                draft_ref,
-                {
-                    "round_index": int(assignment["round_index"]),
-                    "refs": [] if compact else list(comparison_refs),
-                },
-            )
-            dependencies = result.get("manuscript_dependencies", {}).get(draft_ref)
-            findings[draft_ref].setdefault("declared", []).extend(dependencies or ())
+        assignment = json.loads((root / Path(result_ref).parent / "assignment/task.json").read_text())
+        inputs = () if compact else assignment.get("input_refs", ())
+        for ref in drafts:
+            finding = findings.setdefault(ref, {
+                "round_index": int(assignment["round_index"]), "refs": list(comparison_refs), "declared": [],
+            })
+            declared = result.get("manuscript_dependencies", {}).get(ref)
+            finding["declared"].extend(declared or ())
+            draft = root / ref
             if compact:
-                draft = root / draft_ref
-                dependencies = (
-                    _manuscript_sources(root, draft_ref, dependencies or ())
-                    if draft.is_file()
-                    and not draft.with_suffix(".verification.json").is_file()
-                    and not draft.with_suffix(".verification.request.json").is_file()
-                    else ()
-                )
-            elif dependencies is None:
-                dependencies = [
-                    result["deliverable_ref"],
-                    *result.get("published_refs", ()),
+                dependencies = ()
+                if (draft.is_file() and not draft.with_suffix(".verification.json").is_file()
+                        and not draft.with_suffix(".verification.request.json").is_file()):
+                    dependencies = _manuscript_sources(root, ref, declared or ())
+            else:
+                dependencies = declared if declared is not None else [
+                    result["deliverable_ref"], *result.get("published_refs", ()),
                 ]
-            if (
-                not compact
-                and (root / draft_ref).is_file()
-                and not (root / draft_ref).with_suffix(".verification.json").exists()
-            ):
-                dependencies = [
-                    *dependencies,
-                    *_manuscript_sources(root, draft_ref, dependencies),
-                ]
-            findings[draft_ref]["refs"].extend(
-                ref
-                for ref in (
-                    work_ref(root, "input/problem.md"),
-                    work_ref(root, "input/target_contract.json"),
-                    *(() if compact else assignment.get("input_refs", ())),
-                    *dependencies,
-                )
-                if not is_rci_critic_material(ref)
-            )
+                if draft.is_file() and not draft.with_suffix(".verification.json").exists():
+                    dependencies = [*dependencies, *_manuscript_sources(root, ref, dependencies)]
+            finding["refs"].extend(path for path in (*statement, *inputs, *dependencies)
+                                   if not is_rci_critic_material(path))
     groups = _application_groups(root)
     from pace.contracts.research.fact_status import restrictions
     held = restrictions(root)
@@ -374,23 +337,14 @@ def check_stage_findings(
                     return False
             if finding is None:
                 return True
-            target = json.loads(
-                (root / work_ref(root, "input/target_contract.json")).read_text()
-            )
-            if not _check_finding(
-                llm=llm,
-                root=root,
-                draft=root / draft_ref,
-                context_refs=tuple(dict.fromkeys(finding["refs"])),
-                round_index=finding["round_index"],
-                target_id=target["contract_id"],
+            return _check_finding(
+                llm=llm, root=root, draft=root / draft_ref, context_refs=tuple(dict.fromkeys(finding["refs"])),
+                round_index=finding["round_index"], target_id=json.loads((root / statement[1]).read_text())["contract_id"],
                 retry_errors=retry_errors,
-            ):
-                return False
+            )
         except Exception:
             logger.warning("Finding verification failed: %s", draft_ref, exc_info=True)
             return False
-        return True
 
     return run_reviews(root, dependencies, check, max_parallel_agents)
 
@@ -409,10 +363,7 @@ def _check_finding(
     verification_path = draft.with_suffix(".verification.json")
     record = None
     joint_request = {}
-    from pace.contracts.research.memory import (
-        binding,
-        check_finding_record,
-    )
+    from pace.contracts.research.memory import binding, check_finding_record
 
     version = binding(root, draft_ref)
     if verification_path.is_file():
@@ -472,9 +423,7 @@ def _check_finding(
         from pace.contracts.research.memory import check_binding
 
         if request["argument"] != version:
-            raise ValueError(
-                "saved finding request binds a different manuscript version"
-            )
+            raise ValueError("saved finding request binds a different manuscript version")
         for row in request["bindings"]:
             check_binding(root, row)
         # Old interrupted requests may predate a cited sibling's PASS.
@@ -530,39 +479,22 @@ def _check_finding(
                 **call_options,
             )
         except Exception as exc:
-            outcome = SemanticInterfaceFailure(
-                host={},
-                diagnostics=(
-                    {
-                        "reason_code": "finding_verifier_exception",
-                        "error_type": type(exc).__name__,
-                        "message": str(exc),
-                    },
-                ),
-            )
+            outcome = SemanticInterfaceFailure(host={}, diagnostics=({
+                "reason_code": "finding_verifier_exception", "error_type": type(exc).__name__, "message": str(exc),
+            },))
+        call_id = outcome.host.get("call_id", "")
         if isinstance(outcome, StructuredSemanticResult):
-            call_id = outcome.host.get("call_id", "")
-            if record is None or call_id:
+            if record is None or (call_id and call_id != record["call_id"]):
                 save(outcome.payload, call_id)
         elif record is None:
-            save(
-                {
-                    "stage_status": "VERIFIER_ERROR",
-                    "diagnostics": list(outcome.diagnostics),
-                    "receipt_corrections": int(
-                        outcome.host.get("host_metadata", {}).get(
-                            "receipt_corrections", 0
-                        )
-                    ),
-                },
-                outcome.host.get("call_id", ""),
-            )
+            save({
+                "stage_status": "VERIFIER_ERROR",
+                "diagnostics": list(outcome.diagnostics),
+                "receipt_corrections": int(outcome.host.get("host_metadata", {}).get("receipt_corrections", 0)),
+            }, call_id)
     if record is None:
         raise ValueError("missing independent finding review receipt")
-    verdict = record["verdict"]
-    if verdict.get("stage_status") == "VERIFIER_ERROR":
-        return False
-    return True
+    return record["verdict"].get("stage_status") != "VERIFIER_ERROR"
 
 
 def _commit_application_reviews(root, request, verification_ref):
@@ -587,10 +519,7 @@ def _commit_application_reviews(root, request, verification_ref):
         ref = item["application_ref"]
         link = json.loads((root / ref).read_text()) if (root / ref).is_file() else {}
         current = link.get("verification_binding")
-        if current and current["ref"] not in (
-            verification_ref,
-            request.get("retry_of"),
-        ):
+        if current and current["ref"] not in (verification_ref, request.get("retry_of"),):
             continue  # A more recent scoped repair already owns this pointer.
         if current != version or "pending_request_binding" in link:
             _write_json_atomic(root / ref, {"verification_binding": version})
@@ -630,10 +559,7 @@ def _application_groups(root):
         enabled,
         read_json,
     )
-    from pace.orchestrator.memory import (
-        RESEARCH_INDEX_REF,
-        whole_proof_reviews,
-    )
+    from pace.orchestrator.memory import RESEARCH_INDEX_REF, whole_proof_reviews
 
     root = Path(root)
     if not enabled(root):
@@ -658,9 +584,7 @@ def _application_groups(root):
             check_binding(root, row)
         # Group membership can change after acceptance but before the Host has
         # projected every scope. Locate the original receipt by the frozen request.
-        link_ref = (
-            Path(app["result_ref"]).parent / "verification" / f"application-{key}.json"
-        )
+        link_ref = Path(app["result_ref"]).parent / "verification" / f"application-{key}.json"
         if (root / link_ref).is_file():
             pending = read_json(root, str(link_ref)).get("pending_request_binding")
             if pending and pending["ref"] not in restored:
@@ -676,9 +600,7 @@ def _application_groups(root):
                 if (root / request["verification_ref"]).is_file():
                     record = read_json(root, request["verification_ref"])
                     _check_group_record(root, record, pending["ref"], app["argument"])
-                    _commit_application_reviews(
-                        root, request, request["verification_ref"]
-                    )
+                    _commit_application_reviews(root, request, request["verification_ref"])
                     restored.add(pending["ref"])
         group = digest([app["target"], app["argument"]])
         groups.setdefault(group, []).append(app)
@@ -689,9 +611,7 @@ def _application_groups(root):
     return by_manuscript
 
 
-def _check_application_group(
-    *, llm, root, apps, retry_errors, finding=None, retry_of=None
-):
+def _check_application_group(*, llm, root, apps, retry_errors, finding=None, retry_of=None):
     from pace.contracts.research.memory import (
         application_review_bindings,
         application_review_incomplete,
@@ -758,9 +678,7 @@ def _check_application_group(
     if request is None:
         draft = root / owner["argument_ref"]
         finding_receipt = draft.with_suffix(".verification.json")
-        publication = bool(
-            finding is not None and not finding_receipt.exists() and not retry_of
-        )
+        publication = bool(finding is not None and not finding_receipt.exists() and not retry_of)
         request = {
             "argument_ref": owner["argument_ref"],
             "retry_of": retry_of,
@@ -806,9 +724,7 @@ def _check_application_group(
                     item["work_order"] = binding(root, order, kind=kind)
         refs = [*(finding["refs"] if publication and finding is not None else ()), *siblings]
         if compact and publication:
-            request["publication_inputs"] = list(
-                dict.fromkeys(r for r in refs if (root / r).is_file())
-            )
+            request["publication_inputs"] = list(dict.fromkeys(r for r in refs if (root / r).is_file()))
         shared_refs = set(refs)
         refs = list(refs)
         if not publication:
@@ -896,9 +812,7 @@ def _check_application_group(
     for item in request["applications"]:
         ref = item["application_ref"]
         link = read_json(root, ref) if (root / ref).is_file() else {}
-        _write_json_atomic(
-            root / ref, {**link, "pending_request_binding": frozen_request}
-        )
+        _write_json_atomic(root / ref, {**link, "pending_request_binding": frozen_request})
     saved_record = None
 
     def save_review(verdict):
@@ -920,36 +834,20 @@ def _check_application_group(
         saved_record = saved
         return saved
 
-    assignment = read_json(
-        root, str(Path(owner["result_ref"]).parent / "assignment/task.json")
-    )
+    assignment = read_json(root, str(Path(owner["result_ref"]).parent / "assignment/task.json"))
+    refs = [] if request.get("compact_review") else [request_ref]
+    refs.extend(row["ref"] for row in bindings if row != request.get("prior_review")
+                and row.get("kind") not in {"DIRECTOR_WORK_ORDER", "LOCAL_APPLICATION_SCOPE"})
+    refs.extend(request.get("manuscript_inputs", ()))
     outcome = verify_finding(
-        llm=llm,
-        workdir=root,
-        draft_ref=owner["argument_ref"],
-        input_refs=tuple(
-            dict.fromkeys(
-                [
-                    *(() if request.get("compact_review") else (request_ref,)),
-                    *(r["ref"] for r in bindings
-                      if r != request.get("prior_review")
-                      and r.get("kind") not in {"DIRECTOR_WORK_ORDER", "LOCAL_APPLICATION_SCOPE"}),
-                    *request.get("manuscript_inputs", []),
-                ]
-            )
-        ),
-        round_index=assignment["round_index"],
-        target_contract_id=target_id,
-        application_request=request,
-        on_accept=save_review,
+        llm=llm, workdir=root, draft_ref=owner["argument_ref"], input_refs=tuple(dict.fromkeys(refs)),
+        round_index=assignment["round_index"], target_contract_id=target_id,
+        application_request=request, on_accept=save_review,
     )
-    if saved_record is not None:
-        record = saved_record
-    elif isinstance(outcome, StructuredSemanticResult):
-        record = save_review(outcome.payload)
-    else:
-        record = save_review(
-            {"stage_status": "VERIFIER_ERROR", "diagnostics": list(outcome.diagnostics)}
-        )
+    record = saved_record
+    if record is None:
+        record = save_review(outcome.payload if isinstance(outcome, StructuredSemanticResult) else {
+            "stage_status": "VERIFIER_ERROR", "diagnostics": list(outcome.diagnostics),
+        })
     _commit_application_reviews(root, request, verification_ref)
     return not any(application_review_incomplete(app, record) for app in pending)

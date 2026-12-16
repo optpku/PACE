@@ -18,9 +18,7 @@ def validate_submission(root: Path, result_ref: str, saved: dict) -> None:
         or saved["result_ref"] != result_ref
     ):
         raise ValueError("Reporter receipt belongs to a different handoff")
-    if saved["receipt_id"] != digest(
-        {k: v for k, v in saved.items() if k != "receipt_id"}
-    ):
+    if saved["receipt_id"] != digest({k: v for k, v in saved.items() if k != "receipt_id"}):
         raise ValueError("Reporter receipt changed after acceptance")
     if saved.get("authority") != "SEARCH_CONTEXT_ONLY":
         raise ValueError("Reporter cannot grant proof authority")

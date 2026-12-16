@@ -32,9 +32,15 @@ DIRECTOR_ACTIONS = frozenset({"DISPATCH", "STOP"})
 DIRECTOR_STOP_REASONS = frozenset({"BUDGET_EXHAUSTED", "NO_ACTIONABLE_TASK"})
 MAX_SURVEY_CALLS = 4
 PROOF_STATE_AGENT_IDS = frozenset({"research", "rci"})
-DISPATCHABLE_AGENT_IDS = frozenset(
-    {"framer", "planner", "survey", "rci", "research", "prover"}
-)
+# The independent Auditor and Kernel cannot be scheduled as ordinary specialists.
+SPECIALIST_ROLES = {
+    "framer": "DIRECTOR_LED_FRAMER",
+    "planner": "PLANNER",
+    "survey": "SURVEY",
+    "research": "RESEARCH",
+    "prover": "WHOLE_PROVER",
+}
+DISPATCHABLE_AGENT_IDS = frozenset((*SPECIALIST_ROLES, "rci"))
 DIRECTOR_REQUIRED_FIELDS = frozenset({"action"})
 DIRECTOR_FIELDS = DIRECTOR_REQUIRED_FIELDS | {
     "agent_id",
@@ -52,37 +58,6 @@ class DirectorAction(str, Enum):
 
     DISPATCH = "DISPATCH"
     STOP = "STOP"
-
-
-@dataclass(frozen=True, slots=True)
-class SpecialistSpec:
-    """Static Host metadata for a dispatchable specialist.
-
-    The registry is intentionally declarative.  The Host binds an entry to
-    the concrete specialist implementation and owns execution of that
-    implementation.
-    """
-
-    agent_id: str
-    role: str
-
-    def __post_init__(self) -> None:
-        if self.agent_id not in DISPATCHABLE_AGENT_IDS:
-            raise ValueError(f"unknown dispatchable specialist: {self.agent_id}")
-        if not self.role.strip():
-            raise ValueError("specialist metadata requires role")
-
-
-# Auditor and Kernel are intentionally absent: they are fixed verification
-# boundaries and cannot be scheduled as ordinary research specialists.
-SPECIALIST_REGISTRY: Mapping[str, SpecialistSpec] = {
-    "framer": SpecialistSpec("framer", "DIRECTOR_LED_FRAMER"),
-    "planner": SpecialistSpec("planner", "PLANNER"),
-    "survey": SpecialistSpec("survey", "SURVEY"),
-    "rci": SpecialistSpec("rci", "RCI"),
-    "research": SpecialistSpec("research", "RESEARCH"),
-    "prover": SpecialistSpec("prover", "WHOLE_PROVER"),
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +79,6 @@ class DirectorDecision:
     change_refs: tuple[str, ...] = ()
     stop_reason: str = ""
     review_uses: tuple[tuple[str, tuple[str, ...] | None], ...] = ()
-
 
     @property
     def proof_state_cost(self) -> int:
@@ -143,9 +117,7 @@ class DirectorDecision:
 class DirectorProtocolError(ValueError):
     """Raised when a Director response violates the Host protocol."""
 
-    def __init__(
-        self, message: str, *, field: str = "", related_fields: tuple[str, ...] = ()
-    ) -> None:
+    def __init__(self, message: str, *, field: str = "", related_fields: tuple[str, ...] = ()) -> None:
         super().__init__(message)
         self.field = field
         self.related_fields = related_fields
@@ -170,22 +142,11 @@ def director_decision_schema(
     specialists = DISPATCHABLE_AGENT_IDS - ({"planner"} if methods_only else set())
     if refill:
         specialists = {"research", "rci"}
-    task_fields = {
-        "action": {**STRING, "enum": ["DISPATCH"]},
-        "agent_id": {
-            **STRING,
-            "enum": sorted(
-                specialists
-                - ({"survey"} if survey_calls_remaining < (1 if scope_aware else 2) else set())
-            ),
-        },
+    common_fields = {
         "prompt_brief": STRING,
         "input_refs": STRING_LIST,
         "rationale": STRING,
-        "research_operation": {
-            **STRING,
-            "enum": ["", "NEW_PROBLEM", "CONTINUE_PROBLEM"],
-        },
+        "research_operation": {**STRING, "enum": ["", "NEW_PROBLEM", "CONTINUE_PROBLEM"]},
         "research_problem_ref": {
             **STRING,
             "description": (
@@ -195,38 +156,20 @@ def director_decision_schema(
             ),
         },
     }
-    schema = closed_object(
-        {
-            "action": {**STRING, "enum": sorted(DIRECTOR_ACTIONS)},
-            "stop_reason": {**STRING, "enum": ["", *sorted(DIRECTOR_STOP_REASONS)]},
-            "agent_id": {
-                **STRING,
-                "enum": [
-                    "",
-                    *sorted(
-                        specialists
-                        - ({"survey"} if survey_calls_remaining == 0 else set())
-                    ),
-                ],
-            },
-            "prompt_brief": STRING,
-            "input_refs": STRING_LIST,
-            "rationale": STRING,
-            "research_operation": {
-                **STRING,
-                "enum": ["", "NEW_PROBLEM", "CONTINUE_PROBLEM"],
-            },
-            "research_problem_ref": task_fields["research_problem_ref"],
-            "parallel_tasks": {
-                "type": "array",
-                "maxItems": max_parallel_agents - 1,
-                "items": closed_object(
-                    task_fields, required=("agent_id", "prompt_brief") if scope_aware else ("action", "agent_id", "prompt_brief")
-                ),
-            },
-        },
-        required=("action",),
-    )
+    companions = specialists - ({"survey"} if survey_calls_remaining < (1 if scope_aware else 2) else set())
+    primary = specialists - ({"survey"} if survey_calls_remaining == 0 else set())
+    task = closed_object({
+        "action": {**STRING, "enum": ["DISPATCH"]},
+        "agent_id": {**STRING, "enum": sorted(companions)},
+        **common_fields,
+    }, required=("agent_id", "prompt_brief") if scope_aware else ("action", "agent_id", "prompt_brief"))
+    schema = closed_object({
+        "action": {**STRING, "enum": sorted(DIRECTOR_ACTIONS)},
+        "stop_reason": {**STRING, "enum": ["", *sorted(DIRECTOR_STOP_REASONS)]},
+        "agent_id": {**STRING, "enum": ["", *sorted(primary)]},
+        **common_fields,
+        "parallel_tasks": {"type": "array", "maxItems": max_parallel_agents - 1, "items": task},
+    }, required=("action",))
 
     if memory_enabled:
         fields = {
@@ -255,8 +198,7 @@ def director_decision_schema(
             fields["branch_id"] = {**STRING, "description": "Omit when the selected obligations determine the branch."}
             fields["change_refs"] = {**STRING_LIST, "description": "Changed evidence; already included in task inputs."}
         if standard:
-            use = closed_object({"obligation_id": STRING, "premise_refs": STRING_LIST})
-            use["required"] = ["obligation_id"]
+            use = closed_object({"obligation_id": STRING, "premise_refs": STRING_LIST}, required=("obligation_id",))
             fields["review_uses"] = {
                 "type": "array", "items": use,
                 "description": "Optional independent checks on the assigned original. List each requested obligation and its exact premises. An empty premise list means a self-contained argument. Omit premise_refs if the premises need identification.",
@@ -269,7 +211,7 @@ def director_decision_schema(
                 purpose["enum"] = [k for k in purpose["enum"] if k not in {"DIRECT_PROOF", "COMPLETE_TARGET"}]
             purpose["description"] = "Omit ordinary CONTINUE. Commission a specific mathematical step."
         schema["properties"].update(fields)
-        companion_fields = schema["properties"]["parallel_tasks"]["items"]["properties"]
+        companion_fields = task["properties"]
         companion_fields.update(fields)
         if scope_aware:
             return schema
@@ -281,19 +223,6 @@ def director_decision_schema(
     return schema
 
 
-def specialist_spec(agent_id: str) -> SpecialistSpec:
-    """Resolve one dispatchable specialist or raise a protocol error."""
-
-    key = str(agent_id or "")
-    try:
-        return SPECIALIST_REGISTRY[key]
-    except KeyError as exc:
-        raise DirectorProtocolError(
-            f"DISPATCH agent_id must be one of {sorted(DISPATCHABLE_AGENT_IDS)}",
-            field="agent_id",
-        ) from exc
-
-
 def parse_director_decision(
     payload: Mapping[str, Any], *, errors: list[DirectorProtocolError] | None = None,
     max_parallel_agents: int | None = 2,
@@ -302,19 +231,22 @@ def parse_director_decision(
 
     if not isinstance(payload, Mapping):
         raise DirectorProtocolError("director decision must be a JSON object")
-    allowed_fields = DIRECTOR_FIELDS | MEMORY_DIRECTOR_FIELDS | {"stop_reason"}
+    def report(error: DirectorProtocolError) -> None:
+        if errors is None:
+            raise error
+        errors.append(error)
+
+    task_fields = DIRECTOR_FIELDS | MEMORY_DIRECTOR_FIELDS
+    allowed_fields = task_fields | {"stop_reason"}
     missing = sorted(DIRECTOR_REQUIRED_FIELDS.difference(payload))
     extra = sorted(set(payload).difference(allowed_fields))
     if missing or extra:
         invalid = (*missing, *extra)
-        exc = DirectorProtocolError(
+        report(DirectorProtocolError(
             f"director decision fields are closed (missing {missing}, unexpected {extra})",
             field=invalid[0],
             related_fields=invalid[1:],
-        )
-        if errors is None:
-            raise exc
-        errors.append(exc)
+        ))
 
     action_value = payload.get("action")
     if not isinstance(action_value, str) or action_value not in DIRECTOR_ACTIONS:
@@ -325,22 +257,17 @@ def parse_director_decision(
         try:
             return convert(payload.get(field, default), field)
         except DirectorProtocolError as exc:
-            if errors is None:
-                raise
-            errors.append(exc)
+            report(exc)
             return convert(default, field)
 
     companions = payload.get("parallel_tasks", [])
     if not isinstance(companions, list) or (
         max_parallel_agents is not None and len(companions) >= max_parallel_agents
     ):
-        exc = DirectorProtocolError(
+        report(DirectorProtocolError(
             "parallel_tasks must be an array within the configured agent limit",
             field="parallel_tasks",
-        )
-        if errors is None:
-            raise exc
-        errors.append(exc)
+        ))
         companions = []
     tasks = []
     for index, task in enumerate(companions):
@@ -348,23 +275,17 @@ def parse_director_decision(
             if errors is not None and isinstance(task, Mapping):
                 # Diagnose an extra or missing field without losing unrelated
                 # controls in this companion's otherwise readable receipt.
-                unexpected = set(task) - (
-                    (DIRECTOR_FIELDS | MEMORY_DIRECTOR_FIELDS) - {"parallel_tasks"}
+                unexpected = set(task) - (task_fields - {"parallel_tasks"})
+                errors.extend(
+                    DirectorProtocolError("unexpected field in a parallel dispatch",
+                                          field=f"parallel_tasks/{index}/{field}")
+                    for field in sorted(unexpected)
                 )
-                for field in sorted(unexpected):
-                    errors.append(
-                        DirectorProtocolError(
-                            "unexpected field in a parallel dispatch",
-                            field=f"parallel_tasks/{index}/{field}",
-                        )
-                    )
-                task = {
-                    key: value for key, value in task.items() if key not in unexpected
-                }
+                task = {key: value for key, value in task.items() if key not in unexpected}
             elif (
                 not isinstance(task, Mapping)
                 or not DIRECTOR_REQUIRED_FIELDS <= set(task)
-                or set(task) - (DIRECTOR_FIELDS | MEMORY_DIRECTOR_FIELDS)
+                or set(task) - task_fields
                 or "parallel_tasks" in task
             ):
                 raise DirectorProtocolError(
@@ -373,9 +294,7 @@ def parse_director_decision(
             task_errors = [] if errors is not None else None
             parsed = parse_director_decision(task, errors=task_errors)
             if parsed.action is not DirectorAction.DISPATCH:
-                raise DirectorProtocolError(
-                    "parallel task must DISPATCH", field="action"
-                )
+                raise DirectorProtocolError("parallel task must DISPATCH", field="action")
         except DirectorProtocolError as exc:
             if errors is None:
                 raise exc.for_companion(index) from exc
@@ -403,14 +322,9 @@ def parse_director_decision(
         research_problem_ref=read("research_problem_ref", _text, ""),
     )
     issues = _decision_errors(decision, max_parallel_agents=max_parallel_agents)
-    if errors is None:
-        error = next(issues, None)
-        if error is not None:
-            raise error
-    else:
-        errors.extend(issues)
+    for issue in issues:
+        report(issue)
     return decision
-
 
 
 def validate_director_decision(
@@ -434,17 +348,8 @@ def _decision_errors(decision: DirectorDecision, *, max_parallel_agents: int | N
         if decision.stop_reason and decision.stop_reason not in DIRECTOR_STOP_REASONS:
             yield DirectorProtocolError("unsupported stop_reason", field="stop_reason")
         for field in (
-            "agent_id",
-            "prompt_brief",
-            "input_refs",
-            "parallel_tasks",
-            "obligation_ids",
-            "branch_id",
-            "archive_refs",
-            "next_step_kind",
-            "change_refs",
-            "review_uses",
-            "research_operation",
+            "agent_id", "prompt_brief", "input_refs", "parallel_tasks", "obligation_ids", "branch_id",
+            "archive_refs", "next_step_kind", "change_refs", "review_uses", "research_operation",
             "research_problem_ref",
         ):
             if getattr(decision, field):
@@ -480,24 +385,15 @@ def _decision_errors(decision: DirectorDecision, *, max_parallel_agents: int | N
             elif decision.next_step_kind == "DIRECT_PROOF" and decision.obligation_ids != ("target",):
                 yield DirectorProtocolError("A direct proof addresses the original target.", field="obligation_ids")
         elif decision.next_step_kind not in NEXT_STEP_KINDS | ROUTE_UPDATES:
-            yield DirectorProtocolError(
-                "unsupported next_step_kind", field="next_step_kind"
-            )
+            yield DirectorProtocolError("unsupported next_step_kind", field="next_step_kind")
         if not decision.obligation_ids:
             yield DirectorProtocolError(
                 "memory dispatch requires obligation_ids", field="obligation_ids"
             )
-        if (
-            decision.next_step_kind in {"INITIAL_PLAN", *ROUTE_UPDATES}
-            and decision.agent_id != "planner"
-        ):
-            yield DirectorProtocolError(
-                "planning purpose requires Planner", field="next_step_kind"
-            )
-        if decision.agent_id == "planner" and decision.next_step_kind not in {
-            "INITIAL_PLAN",
-            *ROUTE_UPDATES,
-        }:
+        planning = decision.next_step_kind == "INITIAL_PLAN" or decision.next_step_kind in ROUTE_UPDATES
+        if planning and decision.agent_id != "planner":
+            yield DirectorProtocolError("planning purpose requires Planner", field="next_step_kind")
+        if not planning and decision.agent_id == "planner":
             yield DirectorProtocolError(
                 "Select the offered Planner operation for the first graph, a local revision or a rewrite.", field="next_step_kind"
             )
@@ -523,10 +419,10 @@ def _decision_errors(decision: DirectorDecision, *, max_parallel_agents: int | N
             yield DirectorProtocolError(
                 "a batch can have at most one Planner", field=f"parallel_tasks/{index}"
             )
-    try:
-        specialist_spec(decision.agent_id)
-    except DirectorProtocolError as exc:
-        yield exc
+    if decision.agent_id not in DISPATCHABLE_AGENT_IDS:
+        yield DirectorProtocolError(
+            f"DISPATCH agent_id must be one of {sorted(DISPATCHABLE_AGENT_IDS)}", field="agent_id"
+        )
     if decision.agent_id == "rci":
         if decision.research_operation not in {"NEW_PROBLEM", "CONTINUE_PROBLEM"}:
             yield DirectorProtocolError(
@@ -544,17 +440,11 @@ def _decision_errors(decision: DirectorDecision, *, max_parallel_agents: int | N
     else:
         for field in ("research_operation", "research_problem_ref"):
             if getattr(decision, field):
-                yield DirectorProtocolError(
-                    "research operation fields are only for RCI", field=field
-                )
+                yield DirectorProtocolError("research operation fields are only for RCI", field=field)
     if decision.stop_reason:
-        yield DirectorProtocolError(
-            "DISPATCH must not carry a stop_reason", field="stop_reason"
-        )
+        yield DirectorProtocolError("DISPATCH must not carry a stop_reason", field="stop_reason")
     if not decision.prompt_brief.strip():
-        yield DirectorProtocolError(
-            "DISPATCH requires a non-empty prompt_brief", field="prompt_brief"
-        )
+        yield DirectorProtocolError("DISPATCH requires a non-empty prompt_brief", field="prompt_brief")
 
 
 def needs_assembly(inputs: Mapping) -> bool:
@@ -600,11 +490,7 @@ def validate_director_stop(
         )
 
 
-def director_obligation_errors(
-    task: DirectorDecision,
-    inputs: Mapping,
-    *, root=None,
-):
+def director_obligation_errors(task: DirectorDecision, inputs: Mapping, *, root=None):
     """A method can use any known question, including one just published."""
     if task.action is not DirectorAction.DISPATCH:
         return
@@ -715,9 +601,7 @@ def director_dispatch_budget_errors(
         )
 
 
-def validate_director_reference_bindings(
-    decision: DirectorDecision, workdir: Path
-) -> None:
+def validate_director_reference_bindings(decision: DirectorDecision, workdir: Path) -> None:
     """Require continuation pointers to be declared, existing workspace files.
 
     Reading suggestions are advisory; the continuation pointer is executable
@@ -821,9 +705,7 @@ def _string_tuple(value: Any, field: str) -> tuple[str, ...]:
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
         raise DirectorProtocolError(f"{field} must be a list of strings", field=field)
     if any(not item.strip() for item in value):
-        raise DirectorProtocolError(
-            f"{field} entries must be non-empty strings", field=field
-        )
+        raise DirectorProtocolError(f"{field} entries must be non-empty strings", field=field)
     # Reading suggestions preserve literal paths and first occurrence.
     return tuple(dict.fromkeys(value))
 
@@ -833,14 +715,12 @@ __all__ = [
     "DIRECTOR_FIELDS",
     "DIRECTOR_PROTOCOL_SCHEMA_VERSION",
     "DISPATCHABLE_AGENT_IDS",
-    "SPECIALIST_REGISTRY",
+    "SPECIALIST_ROLES",
     "DirectorAction",
     "DirectorDecision",
     "DirectorProtocolError",
-    "SpecialistSpec",
     "director_decision_schema",
     "parse_director_decision",
-    "specialist_spec",
     "validate_director_decision",
     "validate_director_reference_bindings",
 ]

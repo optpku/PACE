@@ -42,9 +42,7 @@ def _public_url(url):
 
 class _PublicRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return super().redirect_request(
-            req, fp, code, msg, headers, _public_url(newurl)
-        )
+        return super().redirect_request(req, fp, code, msg, headers, _public_url(newurl))
 
 
 DEFAULT_READ_CHARS = 16000  # Response page size, not a file acceptance limit.
@@ -200,9 +198,7 @@ def read_source(
             len(text) if end_char is None else end_char,
         )
         if type(begin) is not int or type(end) is not int or not 0 <= begin <= end:
-            raise ValueError(
-                "invalid character range; offsets are zero-based, end exclusive"
-            )
+            raise ValueError("invalid character range; offsets are zero-based, end exclusive")
     elif start_page is not None or end_page is not None:
         if start_line != 1 or end_line is not None:
             raise ValueError("use page or line coordinates separately")
@@ -233,10 +229,7 @@ def read_source(
             or not 1 <= start_line <= last
         ):
             raise ValueError("invalid line range")
-        begin, end = (
-            offsets[min(start_line - 1, len(lines))],
-            offsets[min(last, len(lines))],
-        )
+        begin, end = (offsets[min(start_line - 1, len(lines))], offsets[min(last, len(lines))],)
     begin, end = min(begin, len(text)), min(end, len(text))
     stop = end if max_chars is None else min(end, begin + max_chars)
     first_line = min(bisect_right(offsets, begin), len(lines)) if lines else 1
@@ -336,6 +329,11 @@ def search_source(
 class _HTMLText(HTMLParser):
     """Keep prose, source links and TeX math alternatives in the reading copy."""
 
+    BLOCK_TAGS = {
+        "p", "div", "section", "article", "header", "footer", "li", "tr",
+        "h1", "h2", "h3", "h4", "h5", "h6", "pre",
+    }
+
     def __init__(self, base_url=""):
         super().__init__(convert_charrefs=True)
         self.parts, self.links, self.skip = [], [], []
@@ -410,24 +408,7 @@ class _HTMLText(HTMLParser):
             )
         elif tag == "img" and attrs.get("alt"):
             self.parts.append(attrs["alt"])
-        elif tag in {
-            "p",
-            "div",
-            "section",
-            "article",
-            "header",
-            "footer",
-            "li",
-            "tr",
-            "br",
-            "h1",
-            "h2",
-            "h3",
-            "h4",
-            "h5",
-            "h6",
-            "pre",
-        }:
+        elif tag == "br" or tag in self.BLOCK_TAGS:
             self.parts.append("\n")
         elif tag in {"td", "th"}:
             self.parts.append("\t")
@@ -453,23 +434,7 @@ class _HTMLText(HTMLParser):
                 self.parts.append(" <" + url + ">")
         elif tag in {"sup", "sub"}:
             self.parts.append("}")
-        elif tag in {
-            "p",
-            "div",
-            "section",
-            "article",
-            "header",
-            "footer",
-            "li",
-            "tr",
-            "h1",
-            "h2",
-            "h3",
-            "h4",
-            "h5",
-            "h6",
-            "pre",
-        }:
+        elif tag in self.BLOCK_TAGS:
             self.parts.append("\n")
 
     def handle_data(self, data):
@@ -504,9 +469,7 @@ def fetch_source(
     """
     root, cache = Path(root).resolve(), Path(cache)
     folder = cache / hashlib.sha256(url.encode()).hexdigest()
-    if not folder.resolve().is_relative_to(root) or path_has_symlink_component(
-        root, folder
-    ):
+    if not folder.resolve().is_relative_to(root) or path_has_symlink_component(root, folder):
         raise ValueError("unsafe source cache path")
     folder.mkdir(parents=True, exist_ok=True)
     receipt = folder / "source.json"
@@ -522,9 +485,7 @@ def fetch_source(
         ):
             raise ValueError("cached source changed; retain the original version")
     else:
-        request = urllib.request.Request(
-            _public_url(url), headers={"User-Agent": "PACE-Survey/0.1"}
-        )
+        request = urllib.request.Request(_public_url(url), headers={"User-Agent": "PACE-Survey/0.1"})
         temporary = folder / "download.part"
         try:
             with urllib.request.build_opener(_PublicRedirect).open(
@@ -670,9 +631,7 @@ def acquire_source(workspace, folder, *, origin, local, text_index):
                 "effective_url": effective_url,
                 "content_type": content_type,
             }
-        receipt.update(
-            artifact_ref=artifact.relative_to(root).as_posix(), status="DOWNLOADED"
-        )
+        receipt.update(artifact_ref=artifact.relative_to(root).as_posix(), status="DOWNLOADED")
         workspace.write_json(receipt_ref, receipt)
     artifact = root / receipt["artifact_ref"]
     text_paths, kind = _extract_text(artifact, text_index=text_index)
@@ -699,9 +658,7 @@ def _extract_text(artifact, *, text_index, encoding="utf-8", base_url=""):
         return [artifact], "TEXT"
     if payload[:1024].lstrip(b"\xef\xbb\xbf\x00\t\r\n\f ").startswith(b"%PDF-"):
         output = artifact.with_name(artifact.name + ".txt")
-        output.write_text(
-            read_source(artifact, max_chars=None)["content"], encoding="utf-8"
-        )
+        output.write_text(read_source(artifact, max_chars=None)["content"], encoding="utf-8")
         return [output], "PDF"
     if payload.startswith((b"PK\x03\x04", b"\x1f\x8b")) or tarfile.is_tarfile(artifact):
         destination = artifact.parent / "extracted"

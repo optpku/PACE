@@ -8,7 +8,7 @@ import tempfile
 from importlib.metadata import Distribution
 from pathlib import Path, PurePosixPath
 
-from pace.artifacts.workspace import path_has_symlink_component, work_ref
+from pace.artifacts.workspace import current_turn, path_has_symlink_component, turn_settings, work_ref
 
 _TOKEN = re.compile(r"\{\{([a-z][a-z0-9_]*)\}\}")
 _PACKAGED_RESOURCES = Path(__file__).resolve().parents[1] / "resources"
@@ -22,11 +22,7 @@ def prompt_root(workdir: Path) -> Path:
 
 def _manifest(workdir: Path, *, turn_id=None) -> dict:
     path = Path(workdir) / work_ref(workdir, "resources/manifest.json", turn_id=turn_id)
-    if not path.is_file():
-        return {}
-    manifest = json.loads(path.read_text(encoding="utf-8"))
-    _validate_protocol(manifest)
-    return manifest
+    return turn_settings(path, validate=_validate_protocol) or {}
 
 
 def standard_workflow(workdir: Path, *, turn_id: str | None = None) -> bool:
@@ -35,9 +31,10 @@ def standard_workflow(workdir: Path, *, turn_id: str | None = None) -> bool:
 
 
 def _research_manifest(workdir: Path) -> dict:
-    policy = Path(workdir) / work_ref(workdir, "state/research_execution_policy.json")
-    if policy.is_file() and json.loads(policy.read_text())["mode"] == "research":
-        return _manifest(workdir)
+    turn = current_turn(workdir)
+    policy = turn_settings(Path(workdir) / "work" / turn / "state/research_execution_policy.json")
+    if policy is not None and policy["mode"] == "research":
+        return _manifest(workdir, turn_id=turn)
     return {}
 
 
@@ -153,22 +150,14 @@ def materialize_run_resources(
     if atlas is not None:
         for relative in ("SKILL.md", "scripts/query.py"):
             if not (atlas / relative).is_file():
-                raise ValueError(
-                    f"PACE_REASATLAS_SKILL_DIR is missing {relative}: {atlas}"
-                )
+                raise ValueError(f"PACE_REASATLAS_SKILL_DIR is missing {relative}: {atlas}")
         if any(path.is_symlink() for path in atlas.rglob("*")):
-            raise ValueError(
-                "PACE_REASATLAS_SKILL_DIR must contain regular files, not symlinks"
-            )
-    destination = destination or (
-        Path(workdir).resolve() / work_ref(workdir, "resources")
-    )
+            raise ValueError("PACE_REASATLAS_SKILL_DIR must contain regular files, not symlinks")
+    destination = destination or (Path(workdir).resolve() / work_ref(workdir, "resources"))
     if destination.exists():
         raise FileExistsError(f"resource snapshot already exists: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = Path(
-        tempfile.mkdtemp(prefix=f".{destination.name}-", dir=destination.parent)
-    )
+    temporary = Path(tempfile.mkdtemp(prefix=f".{destination.name}-", dir=destination.parent))
     sources = [
         (_PACKAGED_RESOURCES / "prompts", destination / "prompts"),
         (_PACKAGED_RESOURCES / "skills", destination / "skills"),
@@ -286,9 +275,7 @@ def validate_resource_snapshot(destination: Path, *, resource_variant: str) -> N
             raise ValueError(f"resource snapshot is incomplete: {ref}")
 
 
-def load_prompt_template(
-    name: str, *, workdir: Path, resource_root: Path | None = None
-) -> str:
+def load_prompt_template(name: str, *, workdir: Path, resource_root: Path | None = None) -> str:
     """Load one Markdown template from the committed run snapshot."""
 
     path = PurePosixPath(str(name or ""))

@@ -5,13 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Iterable, Mapping
-from copy import deepcopy
 from pathlib import Path
-from typing import Any
 
 from pace.agents.director.context import validate_research_delivery
-from pace.artifacts.context import empty_search_progress
 from pace.artifacts.memory import note_ref, publish_note
 from pace.artifacts.results import FINDINGS_ARCHIVE_REF, FINDINGS_INDEX_REF
 from pace.artifacts.workspace import RunWorkspace, stage_directories, work_ref
@@ -25,29 +21,25 @@ def initialize_memory(workspace: RunWorkspace, *, context_manifest: dict) -> Non
 
     path = workspace.path("memory/verified_progress.json")
     previous = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    progress = empty_search_progress(
-        target_contract_id=context_manifest["target_contract_id"],
-        target_contract_ref=context_manifest["target_contract_ref"],
-    )
-    for key in ("verified_relations", "rejected_relations"):
-        progress[key] = previous.get(key, [])
+    progress = {
+        "target_contract_id": str(context_manifest["target_contract_id"] or ""),
+        "target_contract_ref": context_manifest["target_contract_ref"],
+        "verified_relations": previous.get("verified_relations", []),
+        "rejected_relations": previous.get("rejected_relations", []),
+        "current_blockers": [],
+    }
     workspace.write_json("memory/active_problem_dossier.json", context_manifest)
     workspace.write_json("memory/verified_progress.json", progress)
     workspace.path("memory/notes").mkdir(exist_ok=True)
     refresh_memory_index(workspace.root)
 
 
-def commit_memory_notes(
-    root: Path,
-    *,
-    result_refs: Iterable[str],
-    verification_values: Iterable[Mapping] = (),
-) -> tuple[str, ...]:
+def _commit_memory_notes(root: Path, result_refs, reviews) -> None:
     """Only the parent publishes committed task or bound Kernel drafts once."""
 
     workspace = RunWorkspace(root=root, problem_id=root.name)
-    published = []
-    for result_ref in dict.fromkeys(result_refs):
+    published = False
+    for result_ref in result_refs:
         if Path(result_ref).name != "agent_result.json":
             continue
         result = json.loads((root / result_ref).read_text(encoding="utf-8"))
@@ -55,22 +47,17 @@ def commit_memory_notes(
             continue
         directory = Path(result_ref).parent
         target_ref = f"work/{directory.parts[1]}/input/target_contract.json"
-        ref = publish_note(
+        published |= publish_note(
             workspace,
             source_ref=f"{directory}/memory_note.md",
             destination_ref=note_ref(result_ref),
             evidence_refs=(target_ref, result["deliverable_ref"], result_ref),
         )
-        if ref:
-            published.append(ref)
-    for value in verification_values:
-        progress_ref = value.get("verified_progress_ref")
-        if not progress_ref:
-            continue
-        local = json.loads((root / progress_ref).read_text(encoding="utf-8"))
+    for value, local in reviews:
+        progress_ref = value["verified_progress_ref"]
         directory = Path(progress_ref).parent
         result_ref = f"{directory.parent}/agent_result.json"
-        ref = publish_note(
+        published |= publish_note(
             workspace,
             source_ref=f"{directory}/memory_note.md",
             destination_ref=note_ref(result_ref, verification=True),
@@ -81,16 +68,11 @@ def commit_memory_notes(
                 value["verification_binding_ref"],
             ),
         )
-        if ref:
-            published.append(ref)
     if published:
         try:
             refresh_memory_index(root)
         except OSError:
-            logger.warning(
-                "Memory notes committed; navigation refresh failed", exc_info=True
-            )
-    return tuple(dict.fromkeys(published))
+            logger.warning("Memory notes committed; navigation refresh failed", exc_info=True)
 
 
 def refresh_memory_index(root: Path) -> None:
@@ -113,9 +95,7 @@ def refresh_memory_index(root: Path) -> None:
     ):
         link = Path(os.path.relpath(root / ref, root / "memory")).as_posix()
         lines.append(f"- [{label}]({link})")
-    lines.extend(
-        ["", "既往核验关系保留原始目标引用；跨轮使用需要重新检查范围与应用条件。"]
-    )
+    lines.extend(["", "既往核验关系保留原始目标引用；跨轮使用需要重新检查范围与应用条件。"])
     from pace.contracts.research.memory import enabled
 
     index_path = root / RESEARCH_INDEX_REF
@@ -135,13 +115,9 @@ def refresh_memory_index(root: Path) -> None:
         )
         for row in index["obligations"].values():
             label = str(row["id"]).replace("|", "\\|").replace("\n", " ")
-            link = Path(
-                os.path.relpath(root / row["statement_ref"], root / "memory")
-            ).as_posix()
+            link = Path(os.path.relpath(root / row["statement_ref"], root / "memory")).as_posix()
             link += row.get("statement_locator", "")
-            lines.append(
-                f"| {label} | {row['kind']} | {row['status']} | [原稿]({link}) |"
-            )
+            lines.append(f"| {label} | {row['kind']} | {row['status']} | [原稿]({link}) |")
         lines.extend(
             [
                 "",
@@ -181,19 +157,14 @@ def refresh_memory_index(root: Path) -> None:
                         latest_plan = result["deliverable_ref"]
     if latest_plan:
         link = Path(os.path.relpath(root / latest_plan, root / "memory")).as_posix()
-        lines.extend(
-            ["", f"最近 Planner 交付物（适用范围见原稿）：[{latest_plan}]({link})"]
-        )
+        lines.extend(["", f"最近 Planner 交付物（适用范围见原稿）：[{latest_plan}]({link})"])
     lines.extend(["", "## 记忆条目", ""])
     notes = sorted((root / "memory/notes").glob("*.md"))
     lines.extend(f"- [{p.stem}](notes/{p.name})" for p in notes)
     if not notes:
         lines.append("尚无已提交的研究记忆。")
     lines.extend(["", "## 成果入口", ""])
-    for label, ref in (
-        ("当前成果总览", FINDINGS_INDEX_REF),
-        ("核验原稿档案", FINDINGS_ARCHIVE_REF),
-    ):
+    for label, ref in (("当前成果总览", FINDINGS_INDEX_REF), ("核验原稿档案", FINDINGS_ARCHIVE_REF),):
         if (root / ref).is_file():
             link = Path(os.path.relpath(root / ref, root / "memory")).as_posix()
             lines.append(f"- [{label}]({link})")
@@ -232,17 +203,18 @@ def _empty_research_index(root: Path) -> dict:
     }
 
 
-def initialize_research_memory(root: Path) -> None:
-    from pace.contracts.research.memory import enabled
+def initialize_research_memory(root: Path) -> dict | None:
+    """Load the current graph or initialize it when the target changes."""
+    from pace.contracts.research.memory import enabled, read_json
 
     if not enabled(root):
-        return
+        return None
     path = root / RESEARCH_INDEX_REF
     fresh = _empty_research_index(root)
     if path.is_file():
-        previous = json.loads(path.read_text())
+        previous = read_json(root, RESEARCH_INDEX_REF)
         if previous["target"] == fresh["target"]:
-            return
+            return previous
         if previous["target"]["ref"] == fresh["target"]["ref"]:
             raise ValueError(
                 "research target changed within the same turn; restore its original version"
@@ -252,6 +224,7 @@ def initialize_research_memory(root: Path) -> None:
     from pace.artifacts.workspace import _write_json_atomic
 
     _write_json_atomic(path, fresh)
+    return fresh
 
 
 ATTEMPT_HISTORY = "work/state/attempt_history.json"
@@ -313,9 +286,7 @@ def _load_memory_commit(root, ref, target, expected_id=None):
         or record["result_ref"] != ref
         or record["target"] != target
     ):
-        raise ValueError(
-            f"memory commit differs from its recorded handoff: {commit_ref}"
-        )
+        raise ValueError(f"memory commit differs from its recorded handoff: {commit_ref}")
     delta_ref = record["payload"].get("delta_ref")
     reporter_ref = record["payload"].get("reporter_ref")
     if delta_ref and not reporter_ref:
@@ -329,9 +300,7 @@ def _load_memory_commit(root, ref, target, expected_id=None):
         ):
             raise ValueError(f"Reporter delivery belongs to a different handoff: {ref}")
         restore_reporter_delivery(root, ref)
-        check_binding(
-            root, next(row for row in record["bindings"] if row["ref"] == delta_ref)
-        )
+        check_binding(root, next(row for row in record["bindings"] if row["ref"] == delta_ref))
     return record
 
 
@@ -339,18 +308,17 @@ def commit_research_memory(root: Path, result_refs=None) -> None:
     """Run only in the parent after its task state is durable; replay is idempotent."""
     from pace.artifacts.events import append_event
     from pace.artifacts.workspace import _write_json_atomic
-    from pace.contracts.research.memory import binding, digest, enabled, read_json
+    from pace.contracts.research.memory import binding, digest, read_json
 
-    if not enabled(root):
+    index = initialize_research_memory(root)
+    if index is None:
         return
-    initialize_research_memory(root)
     committed_refs = _committed_research_results(root)
     committed = set(committed_refs)
     replay = result_refs is None
     if replay:
         result_refs = committed_refs
     index_path = root / RESEARCH_INDEX_REF
-    index = json.loads(index_path.read_text())
     notified = _recorded_commit_ids(root)
     known = {commit_ref: ident for ident, commit_ref in index["commits"].items()}
     pending = (
@@ -367,20 +335,18 @@ def commit_research_memory(root: Path, result_refs=None) -> None:
         ident = known.get(commit_ref)
         recorded_id = notified.get(commit_ref)
         if ident and recorded_id and ident != recorded_id:
-            raise ValueError(
-                f"memory commit differs from the recorded event: {commit_ref}"
+            raise ValueError(f"memory commit differs from the recorded event: {commit_ref}")
+        # A normal round revisits a committed handoff only to repair a missing projection.
+        if (
+            not replay and ident and ident == recorded_id
+            and (
+                not (root / folder / "reporter_result.json").is_file()
+                or all((root / folder / name).is_file() for name in ("research_delta.json", "progress.md"))
             )
-        if ident and ident == recorded_id and not replay:
-            # A normal round only revisits earlier handoffs when a projection is missing.
-            if not (root / folder / "reporter_result.json").is_file() or all(
-                (root / folder / name).is_file()
-                for name in ("research_delta.json", "progress.md")
-            ):
-                continue
+        ):
+            continue
         if ident or recorded_id or (root / commit_ref).is_file():
-            record = _load_memory_commit(
-                root, ref, index["target"], ident or recorded_id
-            )
+            record = _load_memory_commit(root, ref, index["target"], ident or recorded_id)
         else:
             result = read_json(root, ref)
             if result["status"] != "SUCCEEDED":
@@ -404,9 +370,7 @@ def commit_research_memory(root: Path, result_refs=None) -> None:
                 context_ref,
                 *(
                     payload[k]
-                    for k in (
-                        "route_ref", "delta_ref", "reporter_ref", "research_problem_ref"
-                    )
+                    for k in ("route_ref", "delta_ref", "reporter_ref", "research_problem_ref")
                     if k in payload
                 ),
             ]
@@ -436,7 +400,7 @@ def commit_research_memory(root: Path, result_refs=None) -> None:
                 **({"branch_id": record["branch_id"]} if "branch_id" in record else {}),
             )
 
-    refresh_application_memory(root)
+    refresh_application_memory(root, index)
 
 
 def _apply_research_commit(root, index, record, commit_ref):
@@ -479,9 +443,7 @@ def _apply_research_commit(root, index, record, commit_ref):
                 row = {**row, "status": old["status"]}
             index["obligations"][row["id"]] = row
         source = record["bindings"][1]
-        relation = next(
-            b for b in record["bindings"] if b["ref"] == payload["route_ref"]
-        )
+        relation = next(b for b in record["bindings"] if b["ref"] == payload["route_ref"])
         index["routes"][record["branch_id"]] = {
             "ref": source["ref"],
             "sha256": source["sha256"],
@@ -508,14 +470,12 @@ def rebuild_research_index(root: Path) -> dict:
         commit_ref = str(Path(ref).parent / "memory_commit.json")
         if commit_ref not in notified and not (root / commit_ref).is_file():
             continue
-        record = _load_memory_commit(
-            root, ref, index["target"], notified.get(commit_ref)
-        )
+        record = _load_memory_commit(root, ref, index["target"], notified.get(commit_ref))
         if record["commit_id"] not in index["commits"]:
             _apply_research_commit(root, index, record, commit_ref)
     _write_json_atomic(root / RESEARCH_INDEX_REF, index)
     # Application receipts are an independent, precisely bound source of authority.
-    refresh_application_memory(root)
+    refresh_application_memory(root, index)
     update_research_costs(root)
     return read_json(root, RESEARCH_INDEX_REF)
 
@@ -620,14 +580,15 @@ def whole_proof_reviews(
     return routes, target_complete
 
 
-def refresh_application_memory(root: Path) -> None:
+def refresh_application_memory(root: Path, index: dict | None = None) -> None:
     from pace.artifacts.workspace import _write_json_atomic
     from pace.contracts.research.memory import enabled, read_json
     from pace.runtime.research_graph import project_reviews
 
-    if not enabled(root):
-        return
-    index = read_json(root, RESEARCH_INDEX_REF)
+    if index is None:
+        if not enabled(root):
+            return
+        index = read_json(root, RESEARCH_INDEX_REF)
     whole_routes, target_complete = whole_proof_reviews(root, index)
     project_reviews(root, index, whole_routes, target_complete)
     _write_json_atomic(root / RESEARCH_INDEX_REF, index)
@@ -689,9 +650,7 @@ def research_progress(index: dict, *, scoped_evidence: bool = False) -> tuple[di
             credited.add(key)
             gains[ident] = app["argument_ref"]
             for parent in current:
-                used = any(
-                    ident in group for group in obligations[parent].get("premise_groups", ())
-                )
+                used = any(ident in group for group in obligations[parent].get("premise_groups", ()))
                 required = (
                     obligations[ident]["kind"] == "TARGET_REQUIRED"
                     and parent in obligations[ident].get("parent_ids", ())
@@ -761,9 +720,7 @@ def _obligation_brief(row: dict, obligations: dict, *, show_routes: bool) -> dic
     return summary
 
 
-def research_brief(
-    root: Path, *, focused=False, expand=False, recent_refs=(), index=None
-) -> str:
+def research_brief(root: Path, *, focused=False, expand=False, recent_refs=(), index=None) -> str:
     """Compact selection prompt; detailed manuscripts remain referenced on demand."""
     from pace.contracts.research.memory import enabled, read_json
     from pace.runtime.prompts import scope_aware_dispatch, research_graph_mode, standard_research
@@ -790,9 +747,7 @@ def research_brief(
         and (scoped or target_progress["attempts_without_target_progress"] < 3)
     ):
         recent = set(recent_refs)
-        attempts = [
-            a for a in index["attempts"] if a["result_ref"] in recent
-        ] or attempts[-1:]
+        attempts = [a for a in index["attempts"] if a["result_ref"] in recent] or attempts[-1:]
         assigned = {i for a in attempts for i in a["obligation_ids"]}
         active = {"target", *assigned}
         for ident in tuple(active):
@@ -979,9 +934,7 @@ def update_research_costs(root: Path) -> None:
             key = event.get("call_id") or event.get("metadata", {}).get("call_id")
             if key in calls:
                 row = calls[key]
-                row["elapsed_seconds"] = (row["elapsed_seconds"] or 0) + event[
-                    "elapsed_seconds"
-                ]
+                row["elapsed_seconds"] = (row["elapsed_seconds"] or 0) + event["elapsed_seconds"]
                 row["transport_attempts"] += 1
         index["cost_cursor"] = event["sequence"]
     branches = {}
@@ -1010,27 +963,12 @@ def update_research_costs(root: Path) -> None:
     _write_json_atomic(root / RESEARCH_INDEX_REF, index)
 
 
-def commit_verified_progress(
-    workdir: Path,
-    verification_values: Iterable[Mapping[str, Any]],
-    *,
-    current_progress_ref: str = "",
-) -> str:
-    """Merge every task's evidence and project the selected candidate's state."""
-
-    root = Path(workdir)
+def _commit_verified_progress(root: Path, reviews, current_progress_ref: str) -> None:
+    """Merge each task's evidence and retain the selected candidate's state."""
     current = root / "memory/verified_progress.json"
-    local_refs = [
-        value["verified_progress_ref"]
-        for value in verification_values
-        if value.get("verified_progress_ref")
-    ]
-    if not local_refs:
-        return "memory/verified_progress.json" if current.is_file() else ""
     progress = json.loads(current.read_text(encoding="utf-8"))
     current_local = None
-    for local_ref in local_refs:
-        local = json.loads((root / local_ref).read_text(encoding="utf-8"))
+    for value, local in reviews:
         target_id = local["target_contract_id"]
         if (
             progress["target_contract_id"] != target_id
@@ -1041,27 +979,19 @@ def commit_verified_progress(
             rows = progress[key]
             for row in local[key]:
                 if row not in rows:
-                    rows.append(deepcopy(row))
-        if not current_progress_ref or local_ref == current_progress_ref:
+                    rows.append(row)
+        if not current_progress_ref or value["verified_progress_ref"] == current_progress_ref:
             current_local = local
     if current_local is not None:
-        for key in (
-            "current_blockers",
-            "last_verification_ref",
-            "last_proof_id",
-            "last_proof_ref",
-        ):
-            progress[key] = deepcopy(current_local[key])
+        for key in ("current_blockers", "last_verification_ref", "last_proof_id", "last_proof_ref",):
+            progress[key] = current_local[key]
     RunWorkspace(root=root, problem_id="director-led").write_json(
         "memory/verified_progress.json",
         progress,
     )
-    return "memory/verified_progress.json"
 
 
-def initialize_turn_memory(
-    workspace: RunWorkspace, *, context_manifest: dict | None = None
-) -> None:
+def initialize_turn_memory(workspace: RunWorkspace, *, context_manifest: dict | None = None) -> None:
     if context_manifest is not None:
         initialize_memory(workspace, context_manifest=context_manifest)
     initialize_research_memory(workspace.root)
@@ -1076,11 +1006,13 @@ def commit_round_memory(
 ) -> None:
     """Apply only parent-committed handoffs; saved receipts make replay idempotent."""
     root = Path(workdir)
-    if verification_values:
-        commit_verified_progress(
-            root, verification_values, current_progress_ref=current_progress_ref
-        )
-    commit_memory_notes(
-        root, result_refs=result_refs, verification_values=verification_values
-    )
+    result_refs = tuple(dict.fromkeys(result_refs))
+    reviews = [
+        (value, json.loads((root / ref).read_text(encoding="utf-8")))
+        for value in verification_values
+        if (ref := value.get("verified_progress_ref"))
+    ]
+    if reviews:
+        _commit_verified_progress(root, reviews, current_progress_ref)
+    _commit_memory_notes(root, result_refs, reviews)
     commit_research_memory(root, result_refs)

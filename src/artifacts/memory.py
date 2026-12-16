@@ -24,22 +24,20 @@ def publish_note(
     source_ref: str,
     destination_ref: str,
     evidence_refs: tuple[str, ...],
-) -> str:
+) -> bool:
     source = workspace.path(source_ref)
     if not source.is_file():
-        return ""
+        return False
     destination = workspace.path(destination_ref)
     if destination.is_file():
-        return destination_ref
+        return True
     try:
         body = source.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
-        logger.warning(
-            "Cannot read optional memory draft: %s", source_ref, exc_info=True
-        )
-        return ""
+        logger.warning("Cannot read optional memory draft: %s", source_ref, exc_info=True)
+        return False
     if not body.strip():
-        return ""
+        return False
     body = relocate_links(body, source, destination)
     lines = [
         body.rstrip(),
@@ -54,8 +52,6 @@ def publish_note(
     try:
         workspace.write_text_atomic(destination_ref, "\n".join(lines) + "\n")
     except OSError:
-        logger.warning(
-            "Cannot publish optional memory draft: %s", source_ref, exc_info=True
-        )
-        return ""
-    return destination_ref
+        logger.warning("Cannot publish optional memory draft: %s", source_ref, exc_info=True)
+        return False
+    return True

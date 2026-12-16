@@ -4,12 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from pace.runtime.llm import (
-    CodexCallError,
-    RETRY_DETERMINISTIC_HOST,
-    TransportFailure,
-    TransportResult,
-)
+from pace.runtime.llm import CodexCallError, RETRY_DETERMINISTIC_HOST, TransportFailure, TransportResult
 from pace.runtime.schema import preflight_output_schema
 
 
@@ -49,7 +44,7 @@ def complete_structured_result(
         if scope == "RUN":
             from pace.runtime.sessions import record_model_failure
 
-            record_model_failure(workdir, CodexCallError.from_result(
+            record_model_failure(workdir, CodexCallError(
                 result, workdir=workdir, stage=ledger_context["stage"]))
         return result
 

@@ -7,19 +7,15 @@ outputs; they never call a Director or modify the parent state.
 from __future__ import annotations
 
 import logging
-import shutil
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import replace
 
-from pace.agents.director.context import validate_context
+from pace.agents.director.context import context_inputs, validate_context
+from pace.agents.director.refill import freeze_batch_inputs, propose, recover_extensions
 from pace.agents.director.executor import AssignmentExecutor
-from pace.agents.director.recovery import load_operational_checkpoint
+from pace.agents.director.recovery import load_operational_checkpoint, restore_operational_checkpoint
 from pace.agents.director.rounds import _coerce_decision, _read_json
-from pace.agents.director.state import (
-    DIRECTOR_LED_ASSIGNMENT_SCHEMA_VERSION,
-    DirectorBudgetExhausted,
-    DirectorLedState,
-)
+from pace.agents.director.state import DirectorBudgetExhausted, DirectorLedState
 from pace.artifacts.workspace import _write_json_atomic as _write_json
 from pace.contracts.research.director_protocol import DIRECTOR_PROTOCOL_SCHEMA_VERSION
 from pace.contracts.research.memory import binding, check_binding
@@ -46,9 +42,7 @@ def reserve_batch(engine, state, decision):
             tasks.append(task)
             credits -= cost
     if not tasks:
-        raise DirectorBudgetExhausted(
-            "no proposed task fits the remaining proof states"
-        )
+        raise DirectorBudgetExhausted("no proposed task fits the remaining proof states")
     first = state.round_index + 1
     manifest_ref = engine._round_ref(first, "batch.json")
     reserved = replace(
@@ -61,18 +55,7 @@ def reserve_batch(engine, state, decision):
         last_batch_result_sha256="",
     )
     # Freeze every input before any worker starts. Siblings never observe a new route.
-    frozen = []
-    for offset, task in enumerate(tasks):
-        index = first + offset
-        # All workers use the first round's already committed progress snapshot.
-        refs = engine._assignment_input_refs(task, index, snapshot_round=first)
-        frozen.append(
-            {
-                "round_index": index,
-                "input_refs": list(refs),
-                **engine._context_binding(index),
-            }
-        )
+    frozen = freeze_batch_inputs(engine, tasks, first, start=first)
     _write_json(
         engine.workdir / manifest_ref,
         {
@@ -87,7 +70,8 @@ def reserve_batch(engine, state, decision):
     return reserved
 
 
-def _execute(parent, snapshot, task, index, first_round, control_context):
+def _execute(parent, snapshot, batch, index, control_context):
+    first_round = batch["first_round"]
     worker = AssignmentExecutor(
         workdir=parent.workdir,
         composer=parent.composer,
@@ -98,14 +82,13 @@ def _execute(parent, snapshot, task, index, first_round, control_context):
         checkpoint_ref=parent._round_ref(index, "task_state.json"),
         snapshot_round=first_round,
         parent_task_id=f"batch-{first_round:04d}",
-        commit_progress=False,
-        commit_memory=parent.commit_memory_callback,
     )
     if worker.state_path.is_file():
         state = worker._load_state()
     else:
+        slot = index - first_round
+        task = batch["tasks"][slot]
         directive = worker._round_ref(index, "director_decision.json")
-        assignment = worker._round_ref(index, "assignment/task.json")
         _write_json(
             worker.workdir / directive,
             {
@@ -116,60 +99,16 @@ def _execute(parent, snapshot, task, index, first_round, control_context):
                 **task,
             },
         )
-        decision = _coerce_decision(task)
-        _write_json(
-            worker.workdir / assignment,
-            {
-                "schema_version": DIRECTOR_LED_ASSIGNMENT_SCHEMA_VERSION,
-                "round_index": index,
-                **{k: task[k] for k in ("agent_id", "prompt_brief")},
-                "input_refs": list(worker._assignment_input_refs(decision, index)),
-                "output_ref": worker._default_output_ref(task["agent_id"], index),
-                "director_decision_ref": directive,
-                **worker._context_binding(index),
-            },
+        state = worker._commit_assignment(
+            snapshot, _coerce_decision(task), index, directive, recovering=False,
+            proof_states_used=snapshot.proof_states_used, reservation=batch["contexts"][slot],
         )
-        state = replace(
-            snapshot,
-            round_index=index,
-            phase="PENDING_SPECIALIST",
-            pending_dispatch_ref=directive,
-            pending_assignment_ref=assignment,
-            last_directive_ref=directive,
-            last_assignment_ref="",
-            pending_prompt_ref="",
-            pending_verifier_request_ref="",
-            last_composer_manifest_ref="",
-            last_specialist_result_ref="",
-            last_verification_ref="",
-            last_batch_result_ref="",
-            last_batch_result_sha256="",
-            candidate_ref="",
-            diagnostics_ref="",
-            terminal_result="",
-            stop_reason="",
-        )
-        worker._persist_state(state)
     if state.phase == "FAILED":
-        checkpoint = load_operational_checkpoint(worker.workdir, state.to_json())
-        if checkpoint is None:
+        state = restore_operational_checkpoint(worker.workdir, state, worker.state_path)
+        if state is None:
             raise ValueError("failed batch worker has no active operational checkpoint")
-        archive = worker.state_path.parent / "recovery"
-        archive.mkdir(exist_ok=True)
-        attempt = archive / f"attempt-{len(list(archive.iterdir())) + 1:04d}"
-        attempt.mkdir()
-        shutil.copyfile(
-            worker.workdir / state.diagnostics_ref, attempt / "diagnostics.json"
-        )
-        _write_json(attempt / "failed_state.json", state.to_json())
-        state = DirectorLedState.from_json(checkpoint)
-        worker._persist_state(state)
-    if state.phase == "PENDING_SPECIALIST":
-        return worker._run_pending_specialist(
-            state, control_context=control_context, recovering=True
-        )
-    if state.phase == "VERIFY":
-        return worker._resume_verification(state, control_context=control_context)
+    if state.phase in {"PENDING_SPECIALIST", "VERIFY"}:
+        return worker._run_assignment(state, control_context=control_context, recovering=True)
     return state
 
 
@@ -180,26 +119,22 @@ def run_batch(engine, state, *, control_context):
     manifest = _read_json(engine.workdir / manifest_ref)
     if manifest["reserved_state"] != state.to_json():
         raise ValueError("batch manifest differs from the committed reservation")
-    from pace.agents.director.refill import propose, recover_extensions
     from pace.runtime.sessions import budget_exhausted, model_failure
 
     state, manifest = recover_extensions(engine, state, manifest)
     snapshot = DirectorLedState.from_json(manifest["input_snapshot"])
-    snapshot = replace(snapshot, proof_states_used=state.proof_states_used)
     tasks = manifest["tasks"]
     first = manifest["first_round"]
-    for row in manifest["contexts"]:
+    for index, row in enumerate(manifest["contexts"], first):
+        if row["round_index"] != index or row.keys() - {"round_index", "input_refs", "context_binding"}:
+            raise ValueError("invalid batch assignment reservation")
         if "context_binding" in row:
             expected = engine._round_ref(row["round_index"], "assignment/context.json")
             if row["context_binding"]["ref"] != expected:
                 raise ValueError("batch context belongs to another reservation")
             check_binding(engine.workdir, row["context_binding"])
-            frozen = validate_context(engine.workdir, expected)
-            if row["input_refs"] != [
-                *frozen["required_refs"],
-                expected,
-                *((frozen["route_context"]["ref"],) if "route_context" in frozen else ()),
-            ]:
+            frozen, _ = validate_context(engine.workdir, expected)
+            if tuple(row["input_refs"]) != context_inputs(frozen, expected):
                 raise ValueError("batch inputs differ from the reservation")
     from pace.artifacts.events import publish_progress
 
@@ -214,9 +149,9 @@ def run_batch(engine, state, *, control_context):
     )
     # Reservations were committed before any worker starts. Recovered workers
     # consume the same slots and keep their already committed handoffs.
-    def execute(task, index, before):
+    def execute(batch, index, before):
         with parallel_role_slot(index):
-            return _execute(engine, before, task, index, first, control_context)
+            return _execute(engine, before, batch, index, control_context)
 
     with cancellable_model_calls(engine.workdir) as calls:
         with ThreadPoolExecutor(
@@ -229,7 +164,7 @@ def run_batch(engine, state, *, control_context):
 
             def submit(index):
                 before = replace(snapshot, proof_states_used=state.proof_states_used)
-                future = pool.submit(execute, tasks[index - first], index, before)
+                future = pool.submit(execute, manifest, index, before)
                 futures[future] = index
 
             try:
@@ -246,12 +181,13 @@ def run_batch(engine, state, *, control_context):
                             # authenticated retry point until the parent is resumed.
                             logging.getLogger(__name__).exception("Worker %d interrupted", index)
                             result = replace(snapshot, phase="FAILED", round_index=index,
+                                             proof_states_used=state.proof_states_used,
                                              terminal_result="FAILED", diagnostics_ref="", last_specialist_result_ref="",
                                              last_verification_ref="")
                         if (result.phase == "FAILED" and result.diagnostics_ref
                                 and index not in retried and not model_failure(engine.workdir)
                                 and not budget_exhausted(engine.workdir)
-                                and load_operational_checkpoint(engine.workdir, result.to_json())):
+                                and load_operational_checkpoint(engine.workdir, result)):
                             retried.add(index)
                             submit(index)
                         else:
@@ -331,9 +267,7 @@ def run_batch(engine, state, *, control_context):
             RuntimeError("A batch worker has an unfinished operational failure"),
         )
     selected = winner or results[-1]
-    completed = tuple(
-        dict.fromkeys(ref for item in results for ref in item.completed_result_refs)
-    )
+    completed = tuple(dict.fromkeys(ref for item in results for ref in item.completed_result_refs))
     # A terminal PASS keeps the winning candidate's exact round binding; the
     # batch result records all reserved slots, including its completed sibling.
     merged = replace(
@@ -360,7 +294,7 @@ def run_batch(engine, state, *, control_context):
             # Older reservations can pair the last derivation with a stale Prover.
             unseen_material=any(task["agent_id"] in {"research", "rci", "survey"} for task in tasks),
         )
-    committed = engine._persist_state(merged)
+    engine._persist_state(merged)
     publish_progress(
         engine.workdir,
         task_id=f"batch-{first:04d}",
@@ -370,4 +304,4 @@ def run_batch(engine, state, *, control_context):
         task_count=len(tasks),
         artifact_refs=(result_ref, *completed),
     )
-    return committed
+    return merged

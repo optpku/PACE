@@ -10,12 +10,7 @@ from typing import Any
 
 from pace.artifacts.workspace import work_ref
 
-from .workspace import (
-    _write_json_atomic,
-    _write_text_atomic,
-    artifact_attempt,
-    stage_ref,
-)
+from .workspace import _write_json_atomic, _write_text_atomic, artifact_attempt, stage_ref
 
 
 def begin_call(
@@ -73,9 +68,7 @@ def begin_call(
             "prompt_ref": prompt_ref,
             "source_prompt_ref": source_prompt_ref,
             "input_refs": list(dict.fromkeys(str(ref) for ref in input_refs)),
-            "archive_refs": list(
-                dict.fromkeys(str(ref) for ref in meta.get("archive_refs", ()))
-            ),
+            "archive_refs": list(dict.fromkeys(str(ref) for ref in meta.get("archive_refs", ()))),
             "response_ref": "",
             "deliverable_ref": "",
             "invocation_ids": [],
@@ -84,10 +77,6 @@ def begin_call(
         },
     )
     return record_ref
-
-
-def call_directory(workdir: Path, record_ref: str) -> Path:
-    return (Path(workdir) / record_ref).parent
 
 
 def select_reader_attempts(
@@ -149,9 +138,7 @@ def select_reader_attempts(
 
 
 def attempt_directory(workdir: Path, record_ref: str, attempt_index: int) -> Path:
-    directory = (
-        call_directory(workdir, record_ref) / "attempts" / f"{attempt_index:04d}"
-    )
+    directory = (Path(workdir) / record_ref).parent / "attempts" / f"{attempt_index:04d}"
     directory.mkdir(parents=True, exist_ok=False)
     return directory
 
@@ -181,20 +168,12 @@ def finish_call(
     _write_json_atomic(path, record)
 
 
-def update_agent_call_deliverable(
-    workdir: Path,
-    *,
-    call_id: str,
-    deliverable_ref: str,
-) -> bool:
+def update_agent_call_deliverable(workdir: Path, *, call_id: str, deliverable_ref: str) -> None:
     """Attach a file committed after the structured response was accepted."""
-    records = list(
-        Path(workdir).glob(f"{work_ref(workdir)}/*/calls/{call_id}/record.json")
-    )
+    records = list(Path(workdir).glob(f"{work_ref(workdir)}/*/calls/{call_id}/record.json"))
     if not records:
-        return False
+        return
     (path,) = records
     record = json.loads(path.read_text(encoding="utf-8"))
     record["deliverable_ref"] = str(deliverable_ref)
     _write_json_atomic(path, record)
-    return True

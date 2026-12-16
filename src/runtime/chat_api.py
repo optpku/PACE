@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import NotRequired, TypedDict
 
-from pace.artifacts.calls import attempt_directory, call_directory
+from pace.artifacts.calls import attempt_directory
 from pace.artifacts.events import (
     append_event,
     record_transport_attempt_finished,
@@ -43,7 +43,7 @@ from pace.runtime.chat_http import (
     remaining_seconds,
 )
 from pace.runtime.role_isolation import BLIND_PROBE_ROLES, ISOLATED_ROLES, readable_role_ref
-from pace.runtime.schema import function_tool
+from pace.runtime.schema import BOOLEAN, INTEGER, STRING, function_tool
 from pace.runtime.sources import fetch_source, read_source, search_source
 
 from .llm import (
@@ -199,17 +199,18 @@ def _same_navigation_snapshot(root, ref, path, saved_text):
     )
 
 
-def _resume_messages(root, directory, context, capabilities, initial, *, prior_contracts=()):
+def _resume_messages(root, directory, context, capabilities, initial, *, current=None, prior_contracts=()):
     """Continue an interrupted conversation in this exact task, never another role's."""
-    from pace.artifacts.calls import call_directory
-    from pace.artifacts.events import read_events
+    from pace.artifacts.events import recent_calls
     from pace.runtime.agent_environment import resumed_call
 
-    current = json.loads((root / context["call_ref"]).read_text())
+    record = root / context["call_ref"]
+    if current is None:
+        current = json.loads(record.read_text())
     explicit_ref = current["resume_from_call_ref"]
-    previous = resumed_call(root, current)
-    calls = call_directory(root, context["call_ref"]).parent
+    calls = record.parent.parent
     if explicit_ref:
+        previous = resumed_call(root, current)
         if previous is None:
             # A legacy shared home can only migrate via its saved artifacts.
             return initial
@@ -219,19 +220,11 @@ def _resume_messages(root, directory, context, capabilities, initial, *, prior_c
         return initial
     else:
         candidates = []
-        for event in reversed(read_events(root)):
-            ref = event.get("call_ref", "")
-            if (
-                event.get("event_kind") != "SEMANTIC_CALL_STARTED"
-                or not ref
-                or ref == context["call_ref"]
-            ):
+        for event in recent_calls(root, context.get("role")):
+            ref = event.get("call_ref")
+            if not ref or ref == context["call_ref"] or (root / ref).parent.parent != calls:
                 continue
             record_path = root / ref
-            if record_path.parent.parent != calls or event.get("role") != context.get(
-                "role"
-            ):
-                continue
             record = json.loads(record_path.read_text())
             if record["status"] in {"STARTED", "INTERFACE_FAILED", "ABORTED"}:
                 candidates.append((record_path, record))
@@ -255,48 +248,34 @@ def _resume_messages(root, directory, context, capabilities, initial, *, prior_c
         for chat in chats:
             old_caps = json.loads(chat.with_name("capabilities.json").read_text())
             messages = json.loads(chat.read_text())
-            same_task = (root / record["prompt_ref"]).read_text(
-                encoding="utf-8"
-            ) == initial[1]["content"]
+            same_task = (root / record["prompt_ref"]).read_text(encoding="utf-8") == initial[1]["content"]
             correction = bool(explicit_ref and not same_task)
-            keys = (
-                "provider",
-                "base_url",
-                "model",
-                "reasoning_effort_requested",
-                "read_scope",
-            )
-            # Permit only the exact old file-tool contract to gain the new
-            # local tools. Never relax role, provider, input or output checks.
-            matched_legacy = next((item for item in prior_contracts
-                                   if old_caps.get("request_contract") == item["request_contract"]
-                                   and old_caps.get("tools") == item["tools"]
-                                   and messages[0]["content"] == item["system"]), None)
-            upgrade = matched_legacy is not None
+            keys = ("provider", "base_url", "model", "reasoning_effort_requested", "read_scope")
+            # Check historical tool sets only when the saved system prompt and names match.
+            upgrade = False
+            for system, specs in prior_contracts:
+                if messages[0]["content"] != system or old_caps.get("tools") != [t["function"]["name"] for t in specs]:
+                    continue
+                if old_caps.get("request_contract") == _contract(capabilities["base_url"], specs, capabilities["read_scope"]):
+                    upgrade = True
+                    break
             if upgrade and old_caps.get("provider") == "chat-completions":
                 # Decode a pre-migration journal only after explicit selection
                 # of the new provider. No legacy network route is available.
                 old_caps["provider"] = "responses"
-            expected = matched_legacy if upgrade else capabilities
-            if not correction:
-                keys += ("required_refs", "archive_refs")
-            same_contract = (
-                (
-                    "write_file" not in capabilities["tools"]
-                    and set(expected["tools"]) <= set(old_caps["tools"])
+            if correction:
+                same_contract = "write_file" not in capabilities["tools"] and (
+                    upgrade or set(capabilities["tools"]) <= set(old_caps["tools"])
                 )
-                if correction
-                else (old_caps["request_contract"] == expected["request_contract"]
-                      and old_caps["tools"] == expected["tools"])
-            )
+            else:
+                keys += ("required_refs", "archive_refs")
+                same_contract = upgrade or all(old_caps[k] == capabilities[k] for k in ("tools", "request_contract"))
             if (
                 any(old_caps.get(k) != capabilities.get(k) for k in keys)
                 or not same_contract
             ):
                 if explicit_ref:
-                    raise ValueError(
-                        "selected conversation's execution contract changed"
-                    )
+                    raise ValueError("selected conversation's execution contract changed")
                 continue
             if upgrade:
                 messages[0] = initial[0]
@@ -304,9 +283,7 @@ def _resume_messages(root, directory, context, capabilities, initial, *, prior_c
                 continue
             if explicit_ref and not correction and messages[0] != initial[0]:
                 raise ValueError("selected conversation's fixed instructions changed")
-            tools = WorkspaceTools(
-                root, context, web_search="fetch_url" in capabilities["tools"]
-            )
+            tools = WorkspaceTools(root, context, web_search="fetch_url" in capabilities["tools"])
             functions = {}
             writes = {}
             reads = []
@@ -325,9 +302,7 @@ def _resume_messages(root, directory, context, capabilities, initial, *, prior_c
                         raise ValueError(
                             "saved conversation refers to a file outside the current input view"
                         )
-                    reads.append(
-                        (args["path"], value.get("source_sha256"), value.get("content"))
-                    )
+                    reads.append((args["path"], value.get("source_sha256"), value.get("content")))
                 elif function["name"] in {*research_tools.CHECKS, research_tools.FEEDBACK}:
                     research_tools.configure(tools, None, record)
                     if tools.execute(research_tools.FEEDBACK, {"review_id": value["review_id"]}) != value:
@@ -345,16 +320,10 @@ def _resume_messages(root, directory, context, capabilities, initial, *, prior_c
                 elif function["name"] == "fetch_url" and value.get("artifact_ref"):
                     original_ref = value["artifact_ref"]
                     reads.append(
-                        (
-                            original_ref,
-                            value.get("sha256") or value.get("source_sha256"),
-                            None,
-                        )
+                        (original_ref, value.get("sha256") or value.get("source_sha256"), None,)
                     )
                     if value.get("read_ref"):
-                        reads.append(
-                            (value["read_ref"], value.get("source_sha256"), None)
-                        )
+                        reads.append((value["read_ref"], value.get("source_sha256"), None))
                 elif function["name"] == "write_file":
                     writes[args["path"]] = args["content"]
             checked = {}
@@ -378,41 +347,25 @@ def _resume_messages(root, directory, context, capabilities, initial, *, prior_c
                     tools.execute("write_file", {"path": ref, "content": content})
                 if path.read_text() != content:
                     raise ValueError(f"saved conversation output changed: {ref}")
+            rejected = same_task and record.get("status") == "REPRESENTATION_FAILED"
+            if correction or rejected:
+                # The Host acknowledges terminal submissions before a correction.
+                diagnostics = record.get("error", {}).get("diagnostics", []) if rejected and not correction else []
+                feedback = (
+                    {"error": "Receipt requires correction; follow the current task."} if correction
+                    else {"error": "Receipt rejected by Host", "diagnostics": diagnostics}
+                )
+                for call in messages[-1].get("tool_calls") or ():
+                    if call["function"]["name"] != "submit_result":
+                        owner = "receipt correction" if correction else "rejected receipt"
+                        raise ValueError(f"{owner} has unfinished artifact tools")
+                    messages.append({
+                        "role": "tool", "tool_call_id": call["id"], "content": json.dumps(feedback),
+                    })
             if correction:
-                last = messages[-1]
-                # submit_result is terminal, so its tool acknowledgement is owned by
-                # the Host. A receipt correction starts after that rejected submission.
-                if last.get("tool_calls"):
-                    for call in last["tool_calls"]:
-                        if call["function"]["name"] != "submit_result":
-                            raise ValueError(
-                                "receipt correction has unfinished artifact tools"
-                            )
-                        messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": call["id"],
-                                "content": json.dumps(
-                                    {
-                                        "error": "Receipt requires correction; follow the current task."
-                                    }
-                                ),
-                            }
-                        )
                 messages[0] = initial[0]
                 messages.append(initial[1])
-            elif same_task and record.get("status") == "REPRESENTATION_FAILED":
-                # A rejected receipt is not a completed semantic call. On an
-                # explicit continuation, retain the journal and ask the model
-                # to repair it instead of replaying the rejected submission.
-                diagnostics = record.get("error", {}).get("diagnostics", [])
-                for call in messages[-1].get("tool_calls") or []:
-                    if call["function"]["name"] != "submit_result":
-                        raise ValueError("rejected receipt has unfinished artifact tools")
-                    messages.append({
-                        "role": "tool", "tool_call_id": call["id"],
-                        "content": json.dumps({"error": "Receipt rejected by Host", "diagnostics": diagnostics}),
-                    })
+            elif rejected:
                 messages.append({
                     "role": "user",
                     "content": (
@@ -455,6 +408,10 @@ def _resume_messages(root, directory, context, capabilities, initial, *, prior_c
     return initial
 
 
+_VIEW = {**STRING, "enum": ["text", "embedded"]}
+_PAGE_RANGE = {"start_line": INTEGER, "end_line": INTEGER, "start_page": INTEGER, "end_page": INTEGER}
+_TEXT_RANGE = {"start_char": INTEGER, "end_char": INTEGER, "max_chars": INTEGER, "view": _VIEW}
+
 FILE_TOOLS = [
     function_tool(
         "read_file",
@@ -463,17 +420,7 @@ FILE_TOOLS = [
         "view, not raw HTML. Lines/pages are one-based; characters are zero-based, end exclusive. "
         "Replies default to 16000 characters; follow next_read to continue, including within a long line. "
         "max_chars changes response page size, never file acceptance.",
-        {
-            "path": {"type": "string"},
-            "start_line": {"type": "integer"},
-            "end_line": {"type": "integer"},
-            "start_page": {"type": "integer"},
-            "end_page": {"type": "integer"},
-            "start_char": {"type": "integer"},
-            "end_char": {"type": "integer"},
-            "max_chars": {"type": "integer"},
-            "view": {"type": "string", "enum": ["text", "embedded"]},
-        },
+        {"path": STRING, **_PAGE_RANGE, **_TEXT_RANGE},
         ["path"],
     ),
     function_tool(
@@ -484,30 +431,20 @@ FILE_TOOLS = [
         "for more matches. path must be a FILE, never a directory: use list_files first "
         "and search selected files. Defaults: 20 matches, 200 surrounding characters per side.",
         {
-            "path": {"type": "string"},
-            "query": {"type": "string"},
-            "view": {"type": "string", "enum": ["text", "embedded"]},
-            "start_char": {"type": "integer"},
-            "max_results": {"type": "integer"},
-            "context_chars": {"type": "integer"},
-            "case_sensitive": {"type": "boolean"},
+            "path": STRING, "query": STRING, "view": _VIEW, "start_char": INTEGER,
+            "max_results": INTEGER, "context_chars": INTEGER, "case_sensitive": BOOLEAN,
         },
         ["path", "query"],
     ),
     function_tool(
         "write_file",
         "Write a complete UTF-8 artifact to an assigned output path. Inputs are read-only.",
-        {"path": {"type": "string"}, "content": {"type": "string"}},
-        ["path", "content"],
+        {"path": STRING, "content": STRING},
     ),
     function_tool(
         "list_files",
         "List readable workspace files below a directory; no outside paths.",
-        {
-            "path": {"type": "string"},
-            "offset": {"type": "integer"},
-            "limit": {"type": "integer"},
-        },
+        {"path": STRING, "offset": INTEGER, "limit": INTEGER},
         ["path"],
     ),
 ]
@@ -518,18 +455,7 @@ FETCH_TOOL = function_tool(
     "Follow next_read for the rest. full_text=true selects all text, still paginated by max_chars. "
     "For a dynamic page use search_file on artifact_ref with view=embedded; do not read whole programs. "
     "HTML scripts are not executed. Repeated URL reads reuse the saved version.",
-    {
-        "url": {"type": "string"},
-        "start_line": {"type": "integer"},
-        "end_line": {"type": "integer"},
-        "start_page": {"type": "integer"},
-        "end_page": {"type": "integer"},
-        "full_text": {"type": "boolean"},
-        "start_char": {"type": "integer"},
-        "end_char": {"type": "integer"},
-        "max_chars": {"type": "integer"},
-        "view": {"type": "string", "enum": ["text", "embedded"]},
-    },
+    {"url": STRING, **_PAGE_RANGE, "full_text": BOOLEAN, **_TEXT_RANGE},
     ["url"],
 )
 
@@ -591,18 +517,14 @@ class WorkspaceTools:
         self.review_deadline: float | None = None
         self.graph_phase = self.role in research_graph.RCI_AUTHORS and bool(context.get("graph_phase"))
         self.blind = self.role in BLIND_PROBE_ROLES
-        self.archives = (
-            set() if self.blind else set(filter(None, context.get("archive_refs", ())))
-        )
+        self.archives = (set() if self.blind else set(filter(None, context.get("archive_refs", ()))))
         if not self.blind and not self.declared_only:
             # Private finding identities must reach their exact manuscripts and reviews,
             # including evidence committed in an earlier turn. No directory grant.
             from pace.artifacts.results import finding_entries
 
             for row in finding_entries(self.root):
-                self.archives.update(
-                    row[key] for key in ("ref", "source_ref", "verification_ref")
-                )
+                self.archives.update(row[key] for key in ("ref", "source_ref", "verification_ref"))
         from pace.contracts.research.memory import public_file
 
         for ref in self.archives:
@@ -646,9 +568,7 @@ class WorkspaceTools:
         ):
             raise ValueError("use a workspace-relative path")
         path = self.root / ref
-        if path_has_symlink_component(
-            self.root, path
-        ) or not path.resolve().is_relative_to(self.root):
+        if path_has_symlink_component(self.root, path) or not path.resolve().is_relative_to(self.root):
             raise ValueError("path escapes the workspace or contains a symlink")
         return path
 
@@ -668,9 +588,7 @@ class WorkspaceTools:
         path = Path(ref)
         if self.web and (self.root / path).is_relative_to(self.source_cache):
             return True
-        if is_call_path(path) or any(
-            p.startswith((".", "private_")) for p in path.parts
-        ):
+        if is_call_path(path) or any(p.startswith((".", "private_")) for p in path.parts):
             return False
         if ref.startswith(("work/runtime/", "work/state/")) or path.name in {
             "AGENTS.md",
@@ -684,14 +602,10 @@ class WorkspaceTools:
                 self.role in {"GLOBAL_RESEARCH_DIRECTOR", "GLOBAL_DIRECTOR", "DIRECTOR"}
                 or "/resources/prompts/director/" not in ref
             )
-        if any(
-            path.is_relative_to(Path(d)) for d in (*self.committed, *self.output_dirs)
-        ):
+        if any(path.is_relative_to(Path(d)) for d in (*self.committed, *self.output_dirs)):
             return True
         # A selected immutable snapshot can refer to another file in the same source bundle.
-        return any(
-            path.is_relative_to(Path(p).parent) for p in self.inputs if "/sources/" in p
-        )
+        return any(path.is_relative_to(Path(p).parent) for p in self.inputs if "/sources/" in p)
 
     def execute(self, name, args, *, operation_id=""):
         if name in getattr(self, "research_names", ()):
@@ -708,9 +622,7 @@ class WorkspaceTools:
             if not self.web:
                 raise ValueError("only Survey may retrieve sources")
             self.path(self.source_cache.relative_to(self.root).as_posix())
-            return fetch_source(
-                self.root, self.source_cache, timeout=self.timeout_seconds, **args
-            )
+            return fetch_source(self.root, self.source_cache, timeout=self.timeout_seconds, **args)
         ref = args["path"]
         path = self.path(ref)
         if name == "list_files":
@@ -731,9 +643,7 @@ class WorkspaceTools:
                 or offset < 0
                 or limit < 1
             ):
-                raise ValueError(
-                    "offset must be nonnegative and limit must be positive"
-                )
+                raise ValueError("offset must be nonnegative and limit must be positive")
             end = min(len(rows), offset + limit)
             return {
                 "files": rows[offset:end],
@@ -752,9 +662,7 @@ class WorkspaceTools:
             if "source_info" in args:
                 raise ValueError("source metadata belongs to the Host")
             info = None
-            receipt_ref = (
-                (path.parent / "source.json").relative_to(self.root).as_posix()
-            )
+            receipt_ref = ((path.parent / "source.json").relative_to(self.root).as_posix())
             if self.readable(receipt_ref):
                 receipt = self.path(receipt_ref)
                 if receipt.is_file():
@@ -795,9 +703,7 @@ class WorkspaceTools:
                     or any(Path(ref).is_relative_to(Path(d)) for d in self.output_dirs)
                 )
             ):
-                raise ValueError(
-                    "write is outside the assigned artifacts, or would modify an input"
-                )
+                raise ValueError("write is outside the assigned artifacts, or would modify an input")
             if is_call_path(Path(ref)) or "/state/" in ref or "/assignment/" in ref:
                 raise ValueError("Host checkpoint is not a model output")
             if not isinstance(args["content"], str):
@@ -841,12 +747,9 @@ class ResponsesLLM(CodexLLM):
             time.monotonic() + role_timeout if role_timeout else None
         )
         request_deadline = time.monotonic() + self.timeout_seconds if self.timeout_seconds else None
-        deadline = min(d for d in (role_deadline, request_deadline) if d is not None) if (
-            role_deadline is not None or request_deadline is not None
-        ) else None
-        deadline_scope = "request" if request_deadline is not None and (
-            role_deadline is None or request_deadline < role_deadline
-        ) else "role"
+        deadline, deadline_scope = role_deadline, "role"
+        if request_deadline is not None and (deadline is None or request_deadline < deadline):
+            deadline, deadline_scope = request_deadline, "request"
         request_id = uuid.uuid4().hex
         failures = 0
         probe_first = runtime and runtime.pop("probe_before_completion", False)
@@ -854,23 +757,14 @@ class ResponsesLLM(CodexLLM):
         while True:
             if probe_first or failures == _FAILURES_BEFORE_PROBE:
                 try:
-                    _send_http(
-                        make_request([_PROBE_MESSAGE], []),
-                        key,
-                        deadline,
-                        request_id,
-                        retry + 1,
-                        probe=True,
-                        deadline_scope=deadline_scope,
-                    )
+                    _send_http(make_request([_PROBE_MESSAGE], []), key, deadline, request_id,
+                               retry + 1, probe=True, deadline_scope=deadline_scope)
                 except _RequestFailure as exc:
                     if (
                         not exc.provider_error["transient"]
                         or exc.provider_error["failure_stage"] in {"role_deadline", "request_deadline"}
                     ):
-                        exc.provider_error.update(
-                            attempts=retry, recovery_probe_failed=True
-                        )
+                        exc.provider_error.update(attempts=retry, recovery_probe_failed=True)
                         raise _RequestFailure(
                             f"{exc}; short recovery probe failed, conversation saved for resume",
                             exc.provider_error,
@@ -909,25 +803,15 @@ class ResponsesLLM(CodexLLM):
                 time.sleep(delay)
                 retry += 1
 
-    def _complete_transport_owned(
-        self, prompt, *, workdir, call_name, output_schema, ledger_context
-    ):
+    def _complete_transport_owned(self, prompt, *, workdir, call_name, output_schema, ledger_context):
         root = Path(workdir).resolve()
         directory = attempt_directory(root, ledger_context["call_ref"], 1)
         invocation = uuid.uuid4().hex
-        tools = WorkspaceTools(
-            root,
-            ledger_context,
-            web_search=self.web_search,
-            timeout_seconds=self.timeout_seconds,
-        )
-        tool_specs = [
-            t
-            for t in FILE_TOOLS
-            if t["function"]["name"] != "write_file"
-            or tools.outputs
-            or tools.output_dirs
-        ] + ([FETCH_TOOL] if tools.web else [])
+        tools = WorkspaceTools(root, ledger_context, web_search=self.web_search, timeout_seconds=self.timeout_seconds)
+        tool_specs = [tool for tool in FILE_TOOLS
+                      if tool["function"]["name"] != "write_file" or tools.outputs or tools.output_dirs]
+        if tools.web:
+            tool_specs.append(FETCH_TOOL)
         system = (
             "You are executing one PACE mathematical role. Use the file tools to read inputs and write the requested artifacts. "
             "All paths are relative to the run workspace. Inputs are immutable. Do not invent tool results. "
@@ -950,9 +834,7 @@ class ResponsesLLM(CodexLLM):
                 "Do not write receipts or Host state files. Do not add explanatory prose. "
             )
         else:
-            system += (
-                "After creating the required artifacts, return a short acknowledgement."
-            )
+            system += ("After creating the required artifacts, return a short acknowledgement.")
         system += (
             " Writable files: "
             + json.dumps(sorted(tools.outputs))
@@ -962,19 +844,12 @@ class ResponsesLLM(CodexLLM):
         )
         if tools.archives:
             system += " The Host on-demand archive is available read-only; follow the supplied context indexes only when needed."
-        record = json.loads(
-            (root / ledger_context["call_ref"]).read_text(encoding="utf-8")
-        )
+        record = json.loads((root / ledger_context["call_ref"]).read_text(encoding="utf-8"))
         if record["agent_home"]:
-            instructions = (Path(record["agent_home"]) / "AGENTS.md").read_text(
-                encoding="utf-8"
-            )
+            instructions = (Path(record["agent_home"]) / "AGENTS.md").read_text(encoding="utf-8")
             system = instructions + "\n\n" + system
         read_scope = "declared" if tools.declared_only else ledger_context.get("read_scope", "")
-        file_contract = {
-            "system": system, "tools": [t["function"]["name"] for t in tool_specs],
-            "request_contract": _contract(self.base_url, tool_specs, read_scope),
-        }
+        file_contract = (system, tool_specs.copy())
         tool_specs.append(RECALL_TOOL)
         if tools.can_compute:
             tool_specs.append(MATH_TOOL)
@@ -995,17 +870,11 @@ class ResponsesLLM(CodexLLM):
         # Older conversations already had recall/math tools, before the
         # role-scoped verification tools were introduced. Bind that exact
         # intermediate protocol as well as the original file-only protocol.
-        prior_contracts = (file_contract, {
-            "system": system, "tools": [t["function"]["name"] for t in tool_specs],
-            "request_contract": _contract(self.base_url, tool_specs, read_scope),
-        })
+        prior_contracts = (file_contract, (system, tool_specs.copy()))
         extra_specs, extra_guidance = research_tools.configure(tools, self, record)
         tool_specs.extend(extra_specs)
         system += extra_guidance
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": prompt},
-        ]
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
         capabilities = {
             "provider": "responses", "stream": True,
             "base_url": self.base_url,
@@ -1025,15 +894,12 @@ class ResponsesLLM(CodexLLM):
             "compaction": "codex-cli/thread/compact/start",
         }
         _write_json_atomic(directory / "capabilities.json", capabilities)
+        attempt = dict(
+            call_id=ledger_context["call_id"], role=ledger_context.get("role", ""),
+            stage=ledger_context.get("stage", call_name), attempt_index=1,
+        )
         record_transport_attempt_started(
-            root,
-            call_id=ledger_context["call_id"],
-            call_name=call_name,
-            role=ledger_context.get("role", ""),
-            stage=ledger_context.get("stage", call_name),
-            invocation_id=invocation,
-            attempt_index=1,
-            artifact_dir=directory,
+            root, **attempt, call_name=call_name, invocation_id=invocation, artifact_dir=directory,
         )
         started = time.monotonic()
         from pace.runtime.input_protection import protected_inputs
@@ -1045,7 +911,7 @@ class ResponsesLLM(CodexLLM):
                 *tools.archives,
                 *ledger_context.get("protected_input_refs", ()),
             ),
-            call_directory(root, ledger_context["call_ref"]),
+            (root / ledger_context["call_ref"]).parent,
         )
         protection.arm()
         requests = 0
@@ -1066,43 +932,26 @@ class ResponsesLLM(CodexLLM):
         )
         try:
             messages = _resume_messages(
-                root, directory, ledger_context, capabilities, messages, prior_contracts=prior_contracts
+                root, directory, ledger_context, capabilities, messages, current=record, prior_contracts=prior_contracts
             )
             tools.messages = messages
             view = ChatView(directory, messages)
+            from pace.runtime.sessions import model_failure
+
+            # A restart can land between any two tool replies. Only the initial
+            # transcript needs to be searched for partially answered calls.
+            last = next((i for i in range(len(messages) - 1, 1, -1) if messages[i]["role"] == "assistant"), None)
+            message = messages[last] if last is not None else {}
+            answered = {m.get("tool_call_id") for m in messages[last + 1:]} if last is not None else set()
+            calls = message.get("tool_calls") or []
+            pending = [call for call in calls if call["id"] not in answered]
+            terminal = last == len(messages) - 1 and not calls
+            allowed_tools = set(capabilities["tools"])
             used_tokens = 0
             while True:
-                from pace.runtime.sessions import model_failure
-
                 if model_failure(root) is not None:
                     raise RuntimeError("another role recorded a terminal model failure")
                 remaining_seconds(deadline)
-                # A crash may occur after the assistant response or after any
-                # one tool. Consume only tool calls without saved replies.
-                last_assistant = next(
-                    (
-                        i
-                        for i in range(len(messages) - 1, 1, -1)
-                        if messages[i]["role"] == "assistant"
-                    ),
-                    None,
-                )
-                answered = (
-                    {m.get("tool_call_id") for m in messages[last_assistant + 1 :]}
-                    if last_assistant
-                    else set()
-                )
-                message = messages[last_assistant] if last_assistant else {}
-                pending = [
-                    c
-                    for c in message.get("tool_calls") or []
-                    if c["id"] not in answered
-                ]
-                terminal = (
-                    bool(message)
-                    and last_assistant == len(messages) - 1
-                    and not message.get("tool_calls")
-                )
                 if not pending and not terminal:
                     # Preserve a handoff before the hard stop. This is guidance,
                     # never a substitute for the role's independent acceptance.
@@ -1142,8 +991,7 @@ class ResponsesLLM(CodexLLM):
                     message = response["message"]
                     messages.append(message)
                     _write_json_atomic(directory / "chat.json", messages)
-                    pending = message.get("tool_calls") or []
-                calls = message.get("tool_calls") or []
+                    calls = pending = message.get("tool_calls") or []
                 submission = (
                     calls[0]["function"]
                     if len(calls) == 1
@@ -1152,11 +1000,7 @@ class ResponsesLLM(CodexLLM):
                     else None
                 )
                 if not calls or submission:
-                    text = (
-                        submission["arguments"]
-                        if submission
-                        else message.get("content") or ""
-                    )
+                    text = submission["arguments"] if submission else message.get("content") or ""
                     if not isinstance(text, str) or not text.strip():
                         raise ValueError("empty model response")
                     _write_text_atomic(directory / "response.txt", text)
@@ -1167,16 +1011,11 @@ class ResponsesLLM(CodexLLM):
                         call_name=call_name,
                         exit_code=0,
                         terminal_event_type="response.completed",
-                        accepted_output_source="response.submit_result"
-                        if submission
-                        else "response.message",
+                        accepted_output_source="response.submit_result" if submission else "response.message",
                         output_schema_valid=None,
                         attempt_count=1,
                         artifact_dir=directory,
-                        authority_evidence={
-                            "source": "RESPONSES",
-                            "model_requests": requests,
-                        },
+                        authority_evidence={"source": "RESPONSES", "model_requests": requests},
                     )
                     break
                 for call in pending:
@@ -1186,12 +1025,8 @@ class ResponsesLLM(CodexLLM):
                             raise ValueError(
                                 "submit_result must be called alone after artifact tools finish"
                             )
-                        if function["name"] not in {
-                            t["function"]["name"] for t in tool_specs
-                        }:
-                            raise ValueError(
-                                "tool is not available for this invocation"
-                            )
+                        if function["name"] not in allowed_tools:
+                            raise ValueError("tool is not available for this invocation")
                         args = json.loads(function["arguments"])
                         if function["name"] == research_graph.SHARE:
                             value = tools.execute(function["name"], args, operation_id=call["id"])
@@ -1207,6 +1042,7 @@ class ResponsesLLM(CodexLLM):
                         }
                     )
                     _write_json_atomic(directory / "chat.json", messages)
+                pending = []
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
             if isinstance(exc, RoleDeadline):
                 _record_http(
@@ -1218,11 +1054,10 @@ class ResponsesLLM(CodexLLM):
             key = os.environ.get(self.api_key_env, "")
             error = str(exc).replace(key, "[REDACTED]") if key else str(exc)
             _write_text_atomic(directory / "stderr.txt", error)
+            provider_error = {}
             if isinstance(exc, _RequestFailure):
-                _write_json_atomic(
-                    directory / "provider_error.json", exc.provider_error
-                )
-            provider_error = exc.provider_error if isinstance(exc, _RequestFailure) else {}
+                provider_error = exc.provider_error
+                _write_json_atomic(directory / "provider_error.json", provider_error)
             budget_expired = budget_limited and (
                 isinstance(exc, RoleDeadline) or provider_error.get("failure_stage") == "role_deadline"
             )
@@ -1251,12 +1086,5 @@ class ResponsesLLM(CodexLLM):
                 model_requests=requests,
                 metadata={"call_id": ledger_context["call_id"], "attempt_index": 1},
             )
-        record_transport_attempt_finished(
-            root,
-            result,
-            call_id=ledger_context["call_id"],
-            role=ledger_context.get("role", ""),
-            stage=ledger_context.get("stage", call_name),
-            attempt_index=1,
-        )
+        record_transport_attempt_finished(root, result, **attempt)
         return result

@@ -93,11 +93,12 @@ def _consultation(root: Path, turn_id: str, folder: Path, interface: Path, stand
             or response.name != "response.txt" or path_has_symlink_component(root, response)
             or json.loads(response.read_text(encoding="utf-8")) != verdict):
         return
-    prefix, sep, argument = body.partition("\n\n")
-    for key, instruction in CHECKS.items():
-        if (sep and argument.strip()
-                and prefix == instruction + "\nGive a concrete repair if the argument fails."):
-            return key, ref, argument.strip(), verdict["summary"]
+    prefix, _, argument = body.partition("\n\n")
+    if argument := argument.strip():
+        for key, instruction in CHECKS.items():
+            if prefix == instruction + "\nGive a concrete repair if the argument fails.":
+                yield key, ref, argument, verdict["summary"]
+                break
 
 
 def local_arguments(root: Path):
@@ -131,9 +132,6 @@ def local_arguments(root: Path):
                 continue
             for interface in sorted((stage / "calls").glob("*/interface_result.json")):
                 try:
-                    item = _consultation(root, turn.name, folder, interface, standard, author["agent_id"])
+                    yield from _consultation(root, turn.name, folder, interface, standard, author["agent_id"])
                 except INVALID_RECORD:
                     logger.debug("Unavailable local review %s", interface, exc_info=True)
-                    continue
-                if item:
-                    yield item

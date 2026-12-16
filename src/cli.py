@@ -11,18 +11,17 @@ from pathlib import Path
 from pace.artifacts.workspace import RunWorkspace, list_problems
 from pace.contracts.problem.loader import Problem, load_problem
 from pace.orchestrator.recovery import RecoveryError, resume_existing_run
-from pace.orchestrator.writing.paper import (
-    PAPER_OUTLINE_REF,
-    paper_artifacts,
-    paper_build_status,
-)
-from pace.orchestrator.writing.report import RESEARCH_OUTLINE_REF
-from pace.orchestrator.writing.tasks import pending_writing_request
-from pace.pipeline_types import DEFAULT_CALL_TIMEOUT_SECONDS, PipelineConfig
+from pace.orchestrator.writing.paper import paper_artifacts, paper_build_status
+from pace.orchestrator.writing.tasks import PAPER_OUTLINE_REF, RESEARCH_OUTLINE_REF, TASKS, pending_writing_request
+from pace.pipeline_types import DEFAULT_CALL_TIMEOUT_SECONDS, DEFAULT_MAX_PARALLEL_AGENTS, PipelineConfig
 from pace.runtime.sessions import saved_execution_config
 from pace.reporting.postmortem import postmortem_rescan
 
 from .pipeline import ProofPipeline
+
+
+def _emit(event: str, **fields) -> None:
+    print(json.dumps({"event": event, **fields}, ensure_ascii=False), flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -35,36 +34,26 @@ def main(argv: list[str] | None = None) -> int:
     previous_sigterm = None
     if threading.current_thread() is threading.main_thread():
 
-        def interrupt(signum, frame):
+        def interrupt(_signum, _frame):
             raise KeyboardInterrupt
 
         previous_sigterm = signal.signal(signal.SIGTERM, interrupt)
     try:
-        try:
-            return _main(arguments)
-        except KeyboardInterrupt:
-            print("已中断；可在原目录使用 pace resume 继续。", file=sys.stderr)
-            return 130
-        except Exception as exc:
-            from pace.runtime.llm import CodexCallError
-
-            if "--json" in arguments:
-                error = (
-                    exc.to_json()
-                    if isinstance(exc, CodexCallError)
-                    else {
-                        "type": type(exc).__name__,
-                        "message": str(exc),
-                    }
-                )
-                print(
-                    json.dumps(
-                        {"event": "run_failed", "error": error}, ensure_ascii=False
-                    ),
-                    flush=True,
-                )
-            print(str(exc), file=sys.stderr)
-            return 2
+        return _main(arguments)
+    except KeyboardInterrupt:
+        print("已中断；可在原目录使用 pace resume 继续。", file=sys.stderr)
+        return 130
+    except Exception as exc:
+        from pace.runtime.llm import CodexCallError
+        if "--json" in arguments:
+            error = (
+                exc.to_json()
+                if isinstance(exc, CodexCallError)
+                else {"type": type(exc).__name__, "message": str(exc)}
+            )
+            _emit("run_failed", error=error)
+        print(str(exc), file=sys.stderr)
+        return 2
     finally:
         if previous_sigterm is not None:
             signal.signal(signal.SIGTERM, previous_sigterm)
@@ -76,9 +65,7 @@ def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pace")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    run_parser = sub.add_parser(
-        "run", help="run the pipeline on one self-contained UTF-8 text problem"
-    )
+    run_parser = sub.add_parser("run", help="run the pipeline on one self-contained UTF-8 text problem")
     run_parser.add_argument("--problem", required=True, type=Path)
     run_parser.add_argument("--problem-id", default="")
     add_common_args(run_parser)
@@ -90,16 +77,11 @@ def _main(argv: list[str] | None = None) -> int:
     continue_parser.add_argument("--message", required=True, type=Path)
     add_common_args(continue_parser)
 
-    problems_parser = sub.add_parser(
-        "problems", help="list persistent problem workspaces"
-    )
+    problems_parser = sub.add_parser("problems", help="list persistent problem workspaces")
     problems_parser.add_argument("--output", type=Path, default=Path("outputs"))
     problems_parser.add_argument("--json", action="store_true")
 
-    resume_parser = sub.add_parser(
-        "resume",
-        help="continue one existing run in its original directory",
-    )
+    resume_parser = sub.add_parser("resume", help="continue one existing run in its original directory")
     resume_parser.add_argument("--run-dir", required=True, type=Path)
     resume_parser.add_argument(
         "--finalize",
@@ -115,63 +97,26 @@ def _main(argv: list[str] | None = None) -> int:
         timeout_seconds=None,
     )
 
-    outline_parser = sub.add_parser(
-        "outline",
-        help="generate a complete research report outline from an existing run",
-    )
-    outline_parser.add_argument("--run-dir", required=True, type=Path)
-    outline_parser.add_argument(
-        "--message", required=True, type=Path, help="UTF-8 writing request"
-    )
-    outline_parser.add_argument(
-        "--requirements", type=Path, help="additional UTF-8 writing requirements"
-    )
-    add_execution_args(outline_parser)
-    outline_parser.set_defaults(model="gpt-5.6-sol", reasoning_effort="high")
-
-    report_parser = sub.add_parser(
-        "report", help="write a complete research report from a selected outline"
-    )
-    report_parser.add_argument("--run-dir", required=True, type=Path)
-    report_parser.add_argument(
-        "--outline",
-        default=RESEARCH_OUTLINE_REF,
-        help="outline path relative to the run, or absolute",
-    )
-    report_parser.add_argument(
-        "--message",
-        type=Path,
-        help="new UTF-8 report request; original outline requirements are retained",
-    )
-    report_parser.add_argument(
-        "--requirements", type=Path, help="additional UTF-8 report requirements"
-    )
-    add_execution_args(report_parser)
-    report_parser.set_defaults(model="gpt-5.6-sol", reasoning_effort="high")
-
-    for action, help_text in (
-        ("paper-outline", "outline a theory paper from an existing run"),
-        ("paper", "write a complete LaTeX theory paper from a selected outline"),
+    for action, help_text, outline in (
+        ("outline", "generate a complete research report outline from an existing run", None),
+        ("report", "write a complete research report from a selected outline", RESEARCH_OUTLINE_REF),
+        ("paper-outline", "outline a theory paper from an existing run", None),
+        ("paper", "write a complete LaTeX theory paper from a selected outline", PAPER_OUTLINE_REF),
     ):
-        paper_parser = sub.add_parser(action, help=help_text)
-        paper_parser.add_argument("--run-dir", required=True, type=Path)
-        paper_parser.add_argument(
-            "--message",
-            type=Path,
-            required=action == "paper-outline",
-            help="UTF-8 writing request; original paper outline requirements are retained",
-        )
-        paper_parser.add_argument(
-            "--requirements", type=Path, help="additional UTF-8 writing requirements"
-        )
-        if action == "paper":
-            paper_parser.add_argument(
-                "--outline",
-                default=PAPER_OUTLINE_REF,
-                help="paper outline path relative to the run, or absolute",
+        writing = sub.add_parser(action, help=help_text)
+        writing.add_argument("--run-dir", required=True, type=Path)
+        if outline is not None:
+            writing.add_argument(
+                "--outline", default=outline, help="outline path relative to the run, or absolute",
             )
-        add_execution_args(paper_parser)
-        paper_parser.set_defaults(model="gpt-5.6-sol", reasoning_effort="high")
+        writing.add_argument(
+            "--message", type=Path, required=outline is None,
+            help="UTF-8 writing request" if outline is None else
+                 "new UTF-8 request; original outline requirements are retained",
+        )
+        writing.add_argument("--requirements", type=Path, help="additional UTF-8 writing requirements")
+        add_execution_args(writing)
+        writing.set_defaults(reasoning_effort="high")
 
     postmortem_parser = sub.add_parser(
         "postmortem", help="rescan a batch output directory and rewrite runner summary"
@@ -191,12 +136,8 @@ def _main(argv: list[str] | None = None) -> int:
         help="mark missing or unfinished runs as settled",
     )
 
-    doctor = sub.add_parser(
-        "doctor", help="check local executables without model inference"
-    )
-    doctor.add_argument(
-        "--pdf", action="store_true", help="also compile a paper and check its fonts"
-    )
+    doctor = sub.add_parser("doctor", help="check local executables without model inference")
+    doctor.add_argument("--pdf", action="store_true", help="also compile a paper and check its fonts")
     doctor.add_argument("--json", action="store_true")
 
     facts = sub.add_parser("facts", help="inspect or suspend reuse of a published fact")
@@ -227,42 +168,28 @@ def _main(argv: list[str] | None = None) -> int:
             print(json.dumps(rows, ensure_ascii=False))
         else:
             for row in rows:
-                print(
-                    f"{row['title']}\t{row['turn_id']}\t{row['status']}\t{row['run_dir']}"
-                )
+                print(f"{row['title']}\t{row['turn_id']}\t{row['status']}\t{row['run_dir']}")
         return 0
     if args.command == "postmortem":
         expected_problem_ids = list(args.expected_problem or [])
         if args.expected_problems_file:
-            expected_problem_ids.extend(
-                _read_expected_problem_ids(args.expected_problems_file)
-            )
+            expected_problem_ids.extend(_read_expected_problem_ids(args.expected_problems_file))
         summary = postmortem_rescan(
             args.batch_dir,
             expected_problem_ids=expected_problem_ids,
             active=bool(args.active),
         )
         summary_path = args.batch_dir / "_runner_summary.json"
-        print(
-            f"postmortem summary: {summary_path}; run_status={summary.get('run_status')}"
-        )
+        print(f"postmortem summary: {summary_path}; run_status={summary.get('run_status')}")
         return 0
     if args.command in {"run", "continue"}:
-        run_dir = (
-            args.run_dir.expanduser().resolve() if args.command == "continue" else None
-        )
-        config = make_config(
-            args, output_root=run_dir.parent if run_dir is not None else None
-        )
+        run_dir = args.run_dir.expanduser().resolve() if args.command == "continue" else None
+        config = make_config(args, output_root=run_dir.parent if run_dir is not None else None)
         problem = load_problem(
             args.message if run_dir is not None else args.problem,
             run_dir.name if run_dir is not None else args.problem_id or None,
         )
-        print(
-            f"开始运行：{problem.problem_id}；模型：{config.model}",
-            file=sys.stderr,
-            flush=True,
-        )
+        print(f"开始运行：{problem.problem_id}；模型：{config.model}", file=sys.stderr, flush=True)
         result = ProofPipeline(config).run(
             problem,
             run_dir=run_dir,
@@ -270,16 +197,14 @@ def _main(argv: list[str] | None = None) -> int:
         )
         print_result(result, machine=args.json)
         return _result_exit_code(result)
-    if args.command in {"outline", "report", "paper-outline", "paper"}:
+    if args.command in TASKS:
         run_dir = args.run_dir.expanduser().resolve()
         problem = (
             load_problem(args.message, run_dir.name)
             if args.message
             else Problem(run_dir.name, "", "")
         )
-        requirements = (
-            args.requirements.read_text(encoding="utf-8") if args.requirements else ""
-        )
+        requirements = args.requirements.read_text(encoding="utf-8") if args.requirements else ""
         output = ProofPipeline(make_config(args, output_root=run_dir.parent)).run(
             problem,
             run_dir=run_dir,
@@ -289,9 +214,7 @@ def _main(argv: list[str] | None = None) -> int:
         )
         if not isinstance(output, Path):
             raise TypeError(f"{args.command} must return a writing artifact path")
-        print_writing_result(
-            output, run_dir=run_dir, action=args.command, machine=args.json
-        )
+        print_writing_result(output, run_dir=run_dir, action=args.command, machine=args.json)
         return 0
     if args.command == "resume":
         run_dir = args.run_dir.expanduser().resolve()
@@ -310,9 +233,7 @@ def _main(argv: list[str] | None = None) -> int:
                         ("web_search_model", "model"),
                         ("web_search_reasoning_effort", "reasoning_effort"),
                     ):
-                        if getattr(args, survey) is None and saved.get(
-                            survey
-                        ) != saved.get(primary):
+                        if getattr(args, survey) is None and saved.get(survey) != saved.get(primary):
                             setattr(args, survey, saved.get(survey))
                 if args.timeout_seconds is None:
                     args.timeout_seconds = saved.get("timeout_seconds")
@@ -321,44 +242,25 @@ def _main(argv: list[str] | None = None) -> int:
                 args.reasoning_effort = args.reasoning_effort or saved.get(
                     "reasoning_effort", "high" if writing else "xhigh"
                 )
-                args.web_search_mode = args.web_search_mode or saved.get(
-                    "web_search_mode", "on"
-                )
+                args.web_search_mode = args.web_search_mode or saved.get("web_search_mode", "on")
                 if args.max_parallel_agents is None:
-                    args.max_parallel_agents = saved.get("max_parallel_agents", 2)
+                    args.max_parallel_agents = saved.get("max_parallel_agents", DEFAULT_MAX_PARALLEL_AGENTS)
                 resource_manifest = ws.path(ws.work_ref("resources/manifest.json"))
                 if not writing and resource_manifest.is_file():
                     args.resource_variant = json.loads(resource_manifest.read_text())["resource_variant"]
                 pipeline = ProofPipeline(make_config(args, output_root=run_dir.parent))
 
-                def callback(request):
-                    return pipeline.resume(
-                        request.workspace,
-                        request.checkpoint,
-                        request.continuation_action,
-                        finalize=args.finalize,
-                    )
-
-                if writing:
-                    result = resume_existing_run(run_dir, continue_pipeline=callback)
-                else:
+                if not writing:
                     ws.finish_turn("running")
-                    try:
-                        _started(ws, machine=args.json)
-                        result = resume_existing_run(
-                            run_dir, continue_pipeline=callback
-                        )
-                    except BaseException:
-                        ws.finish_turn("interrupted")
-                        raise
+                    _started(ws, machine=args.json)
+                result = resume_existing_run(ws, pipeline, writing=writing, finalize=args.finalize)
+                if not writing:
                     ws.finish_turn("completed")
         except RecoveryError as exc:
             print(f"resume failed [{exc.code}]: {exc}", file=sys.stderr)
             return 2
         if isinstance(result, Path):
-            print_writing_result(
-                result, run_dir=run_dir, action=writing["action"], machine=args.json
-            )
+            print_writing_result(result, run_dir=run_dir, action=writing["action"], machine=args.json)
             return 0
         print_result(result, machine=args.json)
         return _result_exit_code(result)
@@ -369,38 +271,14 @@ def _result_exit_code(result) -> int:
     return 0 if result.run_status == "completed" else 2
 
 
-def print_writing_result(
-    output: Path, *, run_dir: Path, action: str, machine: bool
-) -> None:
-    key = {
-        "outline": "research_outline",
-        "report": "research_report",
-        "paper-outline": "paper_outline",
-        "paper": "paper_source",
-    }[action]
-    details = (
-        {
-            **{
-                key: str(run_dir / ref) for key, ref in paper_artifacts(run_dir).items()
-            },
-            "paper_build": paper_build_status(run_dir),
-        }
-        if action == "paper"
-        else {}
-    )
+def print_writing_result(output: Path, *, run_dir: Path, action: str, machine: bool) -> None:
+    key = TASKS[action].artifact
+    details = {}
+    if action == "paper":
+        details = {name: str(run_dir / ref) for name, ref in paper_artifacts(run_dir).items()}
+        details["paper_build"] = paper_build_status(run_dir)
     if machine:
-        print(
-            json.dumps(
-                {
-                    "event": f"{action.replace('-', '_')}_completed",
-                    "run_dir": str(run_dir),
-                    key: str(output),
-                    **details,
-                },
-                ensure_ascii=False,
-            ),
-            flush=True,
-        )
+        _emit(f"{action.replace('-', '_')}_completed", run_dir=str(run_dir), **{key: str(output)}, **details)
     else:
         print(f"{key}={output}", flush=True)
         if details:
@@ -430,12 +308,8 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="proof: direct proving; research: dynamic research; omit to select during initialization",
     )
-    parser.add_argument(
-        "--max-calls", type=int, default=None, help="total semantic-call soft budget"
-    )
-    parser.add_argument(
-        "--max-seconds", type=int, default=None, help="research wall-time soft budget"
-    )
+    parser.add_argument("--max-calls", type=int, default=None, help="total semantic-call soft budget")
+    parser.add_argument("--max-seconds", type=int, default=None, help="research wall-time soft budget")
     parser.add_argument(
         "--rci-exploration-seconds", type=int,
         help="optional time allowance for the initial conjecture exploration of each new standard research question",
@@ -454,9 +328,7 @@ def add_execution_args(parser: argparse.ArgumentParser) -> None:
         "--max-parallel-agents", type=int, default=None,
         help="maximum concurrent specialist tasks per run (default 2); resume inherits the saved value",
     )
-    parser.add_argument(
-        "--json", action="store_true", help="emit started and completed JSONL records"
-    )
+    parser.add_argument("--json", action="store_true", help="emit started and completed JSONL records")
     parser.add_argument(
         "--profile",
         action="store_true",
@@ -489,16 +361,10 @@ def add_execution_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="reasoning effort for web-search calls; defaults to --reasoning-effort",
     )
-    parser.add_argument(
-        "--timeout-seconds", type=int, default=DEFAULT_CALL_TIMEOUT_SECONDS
-    )
+    parser.add_argument("--timeout-seconds", type=int, default=DEFAULT_CALL_TIMEOUT_SECONDS)
 
 
-def make_config(
-    args: argparse.Namespace,
-    *,
-    output_root: Path | None = None,
-) -> PipelineConfig:
+def make_config(args: argparse.Namespace, *, output_root: Path | None = None) -> PipelineConfig:
     return PipelineConfig(
         output_root=Path(output_root) if output_root is not None else args.output,
         mode=getattr(args, "mode", None),
@@ -507,7 +373,7 @@ def make_config(
         rci_exploration_seconds=getattr(args, "rci_exploration_seconds", None),
         max_rounds=getattr(args, "max_rounds", None),
         max_parallel_agents=(
-            2 if getattr(args, "max_parallel_agents", None) is None
+            DEFAULT_MAX_PARALLEL_AGENTS if getattr(args, "max_parallel_agents", None) is None
             else args.max_parallel_agents
         ),
         profile=bool(args.profile),
@@ -517,10 +383,8 @@ def make_config(
         max_proof_states=getattr(args, "max_proof_states", None),
         reasoning_effort=args.reasoning_effort,
         web_search_mode=args.web_search_mode,
-        web_search_model=getattr(args, "web_search_model", None) or args.model,
-        web_search_reasoning_effort=(
-            getattr(args, "web_search_reasoning_effort", None) or args.reasoning_effort
-        ),
+        web_search_model=getattr(args, "web_search_model", None) or "",
+        web_search_reasoning_effort=getattr(args, "web_search_reasoning_effort", None) or "",
         timeout_seconds=args.timeout_seconds or DEFAULT_CALL_TIMEOUT_SECONDS,
     )
 
@@ -545,90 +409,39 @@ def _started(ws: RunWorkspace, *, machine: bool) -> None:
         else (load_setup(ws.root) or {}).get("policy", {}).get("mode")
     )
     if machine:
-        print(
-            json.dumps(
-                {
-                    "event": "run_started",
-                    "execution_mode": mode,
-                    "problem_id": ws.problem_id,
-                    "run_dir": str(ws.root),
-                    "turn_id": ws.turn_id,
-                },
-                ensure_ascii=False,
-            ),
-            flush=True,
-        )
+        _emit("run_started", execution_mode=mode, problem_id=ws.problem_id,
+              run_dir=str(ws.root), turn_id=ws.turn_id)
     else:
-        print(
-            f"{ws.problem_id} / {ws.turn_id} / {mode or 'selecting mode'}: {ws.root}",
-            flush=True,
-        )
+        print(f"{ws.problem_id} / {ws.turn_id} / {mode or 'selecting mode'}: {ws.root}", flush=True)
 
 
 def print_result(result, *, machine: bool = False) -> None:
     from pace.artifacts.results import verification_components
 
-    terminal = json.loads(result.final_report_file.read_text(encoding="utf-8"))
-    components = verification_components(result.run_dir, terminal)
-    execution = {
-        key: terminal[key]
-        for key in (
-            "execution_mode",
-            "mode_source",
-            "mode_reason",
-            "proof_loops_used",
-            "max_proof_loops",
-        )
-        if key in terminal
-    }
     publications = {
-        "research_outline": str(result.outline_file) if result.outline_file else "",
-        "research_report": str(result.research_report_file)
-        if result.research_report_file
-        else "",
-        "paper_outline": str(result.paper_outline_file)
-        if result.paper_outline_file
-        else "",
-        "paper_source": str(result.paper_source_file)
-        if result.paper_source_file
-        else "",
-        "paper_pdf": str(result.paper_pdf_file) if result.paper_pdf_file else "",
+        "research_outline": str(result.outline_file or ""),
+        "research_report": str(result.research_report_file or ""),
+        "paper_outline": str(result.paper_outline_file or ""),
+        "paper_source": str(result.paper_source_file or ""),
+        "paper_pdf": str(result.paper_pdf_file or ""),
     }
     if machine:
-        error = {}
+        terminal = json.loads(result.final_report_file.read_text(encoding="utf-8"))
+        fields = ("execution_mode", "mode_source", "mode_reason", "proof_loops_used", "max_proof_loops")
+        execution = {key: terminal[key] for key in fields if key in terminal}
         if result.run_status == "completed_with_operational_error":
-            report = json.loads(result.final_report_file.read_text(encoding="utf-8"))
-            diagnostic = report.get("operational_diagnostics", {})
-            code = report.get("operational_reason_code") or report.get(
-                "reason_code", ""
-            )
-            error = {
-                "error": {
-                    **diagnostic,
-                    "error_code": code,
-                    "message": diagnostic.get("message")
-                    or "; ".join(diagnostic.get("messages", ()))
-                    or code,
-                }
+            diagnostic = terminal.get("operational_diagnostics", {})
+            code = terminal.get("operational_reason_code") or terminal.get("reason_code", "")
+            execution["error"] = {
+                **diagnostic,
+                "error_code": code,
+                "message": diagnostic.get("message") or "; ".join(diagnostic.get("messages", ())) or code,
             }
-        print(
-            json.dumps(
-                {
-                    "event": "run_completed",
-                    "problem_id": result.problem_id,
-                    "run_dir": str(result.run_dir),
-                    "final_report": str(result.final_report_file),
-                    "summary": str(result.report_file),
-                    **publications,
-                    "result": result.result,
-                    "run_status": result.run_status,
-                    "verification_components": components,
-                    **execution,
-                    **error,
-                },
-                ensure_ascii=False,
-            ),
-            flush=True,
+        _emit(
+            "run_completed", problem_id=result.problem_id, run_dir=str(result.run_dir),
+            final_report=str(result.final_report_file), summary=str(result.report_file), **publications,
+            result=result.result, run_status=result.run_status,
+            verification_components=verification_components(result.run_dir, terminal), **execution,
         )
         return
     profile = (
