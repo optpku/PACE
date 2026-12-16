@@ -16,11 +16,11 @@ from pace.artifacts.workspace import (
     _write_json_atomic as _write_json,
 )
 from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material, path_has_symlink_component, stage_ref
-from pace.contracts.research.progress import PROGRESS_SCHEMA
+from pace.contracts.research.progress import PROGRESS_SCHEMA, PROGRESS_WITH_REOPEN
 from pace.contracts.research.memory import digest
 from pace.runtime.llm import CALL_BUDGET_EXHAUSTED
 from pace.runtime.agent_environment import prepare_role_environment
-from pace.runtime.prompts import rci_local_handoff_template, standard_workflow, render_prompt_template
+from pace.runtime.prompts import rci_local_handoff_template, render_prompt_template, reporter_reads_originals, standard_workflow
 from pace.runtime.schema import STRING, STRING_LIST, closed_object
 from pace.runtime.semantic import (
     SemanticInterfaceFailure,
@@ -240,7 +240,7 @@ class RciPhaseRunner:
             fields["gap_id"] = STRING
         if phase in AUTHORS:
             fields["dependency_refs"] = STRING_LIST
-            fields["progress"] = PROGRESS_SCHEMA
+            fields["progress"] = PROGRESS_WITH_REOPEN if compact and reporter_reads_originals(root) else PROGRESS_SCHEMA
             if compact:
                 fields["dependency_refs"] = {
                     **STRING_LIST,

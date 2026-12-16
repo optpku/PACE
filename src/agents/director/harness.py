@@ -28,12 +28,12 @@ from pace.pipeline_types import (
     PipelineResult,
 )
 from pace.reporting.terminal_report import FINAL_REPORT_SCHEMA_VERSION
-from pace.runtime.llm import build_llm
+from pace.runtime.role_models import RoleModels
 from pace.runtime.profiling import ProfileRecorder
 from pace.runtime.prompts import (
     materialize_run_resources,
     prompt_root,
-    shared_research_snapshot,
+    research_graph_mode,
     validate_resource_snapshot,
 )
 from pace.runtime.semantic import StructuredSemanticResult
@@ -73,50 +73,14 @@ class DirectorHarness:
         self.config = config
         self.initialize_memory = initialize_memory
         self.commit_memory = commit_memory
-        self.commit_results = partial(commit_results, reporter_llm=self._llm)
-        self.publish_terminal = partial(publish_terminal, reporter_llm=self._llm)
-        self._core_llm_instance: Any | None = None
-        self._director_llm_instance: Any | None = None
-        self._survey_llm_instance: Any | None = None
+        self.models = RoleModels(config)
+        self.commit_results = partial(commit_results, editor=self._edit_results)
+        self.publish_terminal = partial(publish_terminal, editor=self._edit_results)
 
-    def _llm(self) -> Any:
-        if self._core_llm_instance is None:
-            self._core_llm_instance = build_llm(
-                provider=self.config.provider,
-                model=self.config.model,
-                reasoning_effort=self.config.reasoning_effort,
-                web_search=False,
-                timeout_seconds=self.config.timeout_seconds,
-            )
-        self._core_llm_instance.theorem_search_enabled = self.config.web_search_mode != "off"
-        self._core_llm_instance.profile = self.config.profile
-        return self._core_llm_instance
+    def _edit_results(self, **batch):
+        from pace.agents.reporter_library import edit_results
 
-    def _survey_llm(self) -> Any:
-        if self._survey_llm_instance is None:
-            self._survey_llm_instance = build_llm(
-                provider=self.config.provider,
-                model=self.config.web_search_model,
-                reasoning_effort=self.config.web_search_reasoning_effort,
-                web_search=self.config.web_search_mode != "off",
-                timeout_seconds=self.config.timeout_seconds,
-            )
-        self._survey_llm_instance.profile = self.config.profile
-        return self._survey_llm_instance
-
-    def _director_llm(self) -> Any:
-        if self._director_llm_instance is None:
-            self._director_llm_instance = build_llm(
-                provider=self.config.provider,
-                model=self.config.model,
-                reasoning_effort="none"
-                if self.config.reasoning_effort == "none"
-                else "low",
-                web_search=False,
-                timeout_seconds=self.config.timeout_seconds,
-            )
-        self._director_llm_instance.profile = self.config.profile
-        return self._director_llm_instance
+        edit_results(llm=self.models.core, **batch)
 
     def _prepare_turn_handoff(self, ws: RunWorkspace, source_turn_id: str) -> None:
         """Bind the prior committed records for the next mathematical task."""
@@ -265,7 +229,7 @@ class DirectorHarness:
             if state["phase"] == "ORIENTATION":
                 with profiler.span("pipeline.problem_orientation"):
                     orientation = run_problem_orientation(
-                        llm=self._llm(),
+                        llm=self.models.core,
                         workdir=ws.root,
                         problem=problem,
                         requested_mode=state["policy"].get("requested_mode"),
@@ -556,8 +520,8 @@ class DirectorHarness:
         *,
         target_contract_id: str,
     ) -> DirectorLedEngine:
-        llm = self._llm()
-        survey_llm = self._survey_llm()
+        llm = self.models.core
+        survey_llm = self.models.survey
         max_proof_states = json.loads(
             ws.path(work_ref(ws.root, "state/director_state.json")).read_text(
                 encoding="utf-8"
@@ -574,7 +538,7 @@ class DirectorHarness:
             number = int(kwargs["round_index"])
             refill = kwargs.get("refill_stage")
             result = run_global_director(
-                llm=self._director_llm(),
+                llm=self.models.director,
                 max_parallel_agents=kwargs.get("refill_capacity", self.config.max_parallel_agents),
                 refill=bool(refill),
                 workdir=ws.root,
@@ -756,7 +720,7 @@ def prepare_agent_environments(workdir: Path, *, mode: str | None) -> None:
         ("WEB_REPORTER", web_reporter),
     )
     for role, module in ordinary:
-        if role == "PLANNER" and shared_research_snapshot(workdir):
+        if role == "PLANNER" and research_graph_mode(workdir, snapshot_only=True) == "methods":
             continue
         prepare_role_environment(
             workdir,

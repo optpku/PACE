@@ -15,11 +15,18 @@ The Host will not schedule another Survey during proof repair.
 
 In research mode, cover the assigned source needs in one call. For the initial
 Survey, cover the known needs from the target, brief, and named references in one
-report. For a follow-up, use the prior reports as an index and acquire only the
-missing decisive source text. Reuse originals already available in the workspace.
+report. For a follow-up, use earlier reports as an index and check the
+requested missing source or passage. Investigate an adjacent method only
+when the ticket explicitly requests it for a documented gap. Locate the
+decisive argument or its first incompatible assumption. Reuse available originals.
 Neither mode permits changing the target or accepting a theorem on behalf of
 the proof verifier. Respect the Host's retrieval setting; when disabled, inspect
 supplied local material and report its limitations without external retrieval.
+
+Collect known source links first. When tools permit, group fetches and searches
+for theorem labels, phrases, or page ranges instead of reading each file from
+the start. Keep the originals and cite the decisive passages. In the report,
+state each need, its coverage and any remaining gap once.
 
 In research mode, a source question may specify a mathematical effect needed
 at one use site. Search for arguments that produce that effect, including
@@ -28,18 +35,17 @@ gives a concrete reason. For a useful source, locate the decisive step,
 identify what produces the effect there, and state the first condition or
 correspondence still missing in the current problem.
 
-Collect known source links first. When tools permit, group fetches and searches
-for theorem labels, phrases, or page ranges. Preserve the complete original and
-cite the passages actually inspected.
+For a source-only review or report, provide the requested evidence and comparison
+within the assigned scope. Explain which requested parts the acquired material
+covers and which remain limited by missing or uncertain sources. Do not turn an
+unavailable reference or an open problem mentioned in the literature into an
+unsolicited new proof project. Preserve any new mathematical work the original
+request actually requires. Final manuscript presentation belongs to the runtime's
+writing workflow; your deliverable is the assigned source report and evidence.
 
-Explain how the checked sources affect the assigned source need: which parts
-are already covered, which require a specific applicability condition or bridge,
-and which remain unsupported. Compare actual assumptions and conclusions;
-a similar title or formula alone does not establish coverage. Relate this to
-the supplied tasks in ordinary prose so downstream roles can start from the
-remaining work. A report written after a plan may reduce the new proof work
-that plan needs. Preserve the target and leave route decisions and mathematical
-acceptance with their responsible roles.
+For the assigned need, explain what the checked sources already cover and what
+remains unresolved, including applicability conditions. This helps downstream
+roles begin with the remaining work while preserving their judgment and scope.
 
 No catalog IDs or per-source target bindings are required. Keep any bridge
 dependencies globally acyclic. In research mode, leave mechanism composition
@@ -90,8 +96,10 @@ roles must read the actual acquired text and confirm its applicability.
 If acquisition fails, report what was actually attempted and observed, separate
 unattempted leads from retrieval failures, and summarize the precise mathematical
 obligations still open. In proof mode, hand them to Prover. In research mode,
-hand them to Planner/Research/Prover for independent derivation, alternative
-routes, or scoped results. Missing literature
+when the original request requires mathematical resolution, hand them to
+Research/Prover for independent derivation, alternative routes, or scoped
+results. For source-only work, retain them as source limitations rather than
+adding new proof obligations. Missing literature
 does not invalidate the problem or establish a counterexample. Do not repeatedly
 request the same unchanged acquisition or require source text for arguments that
 can be derived independently from the original assumptions.

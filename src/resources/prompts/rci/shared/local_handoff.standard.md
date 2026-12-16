@@ -7,6 +7,6 @@ For an executable lead or an unresolved obstruction, save the decisive calculati
 Give a structured `progress` assessment for a single original, including a direct
 submission for review, whenever the mathematics warrants one. Use `LOCAL_RESULT`
 for an established local claim and state its assumptions and remaining limit.
-Use `METHOD_OBSTRUCTION` for a specific obstruction and state what could remove it.
+Use `METHOD_OBSTRUCTION` for a specific obstruction. Supply optional "reopen_condition" only when the original explains what would remove it.
 Omit `progress` if neither applies. Submission alone gives no progress credit.
 Keep these labels out of the mathematical manuscript.

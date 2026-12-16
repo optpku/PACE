@@ -43,6 +43,7 @@ from pace.runtime.chat_http import (
     remaining_seconds,
 )
 from pace.runtime.role_isolation import BLIND_PROBE_ROLES, ISOLATED_ROLES, readable_role_ref
+from pace.runtime.schema import function_tool
 from pace.runtime.sources import fetch_source, read_source, search_source
 
 from .llm import (
@@ -179,7 +180,7 @@ def _same_navigation_snapshot(root, ref, path, saved_text):
             "last_directive_ref",
             "last_composer_manifest_ref",
         }
-    elif ref == "memory/research_index.json":
+    elif ref == research_graph.INDEX:
         bookkeeping = {"costs", "cost_cursor"}
     else:
         return False
@@ -198,7 +199,7 @@ def _same_navigation_snapshot(root, ref, path, saved_text):
     )
 
 
-def _resume_messages(root, directory, context, capabilities, initial, *, legacy=None):
+def _resume_messages(root, directory, context, capabilities, initial, *, prior_contracts=()):
     """Continue an interrupted conversation in this exact task, never another role's."""
     from pace.artifacts.calls import call_directory
     from pace.artifacts.events import read_events
@@ -267,7 +268,6 @@ def _resume_messages(root, directory, context, capabilities, initial, *, legacy=
             )
             # Permit only the exact old file-tool contract to gain the new
             # local tools. Never relax role, provider, input or output checks.
-            prior_contracts = [legacy] if isinstance(legacy, dict) else (legacy or ())
             matched_legacy = next((item for item in prior_contracts
                                    if old_caps.get("request_contract") == item["request_contract"]
                                    and old_caps.get("tools") == item["tools"]
@@ -333,11 +333,10 @@ def _resume_messages(root, directory, context, capabilities, initial, *, legacy=
                     if tools.execute(research_tools.FEEDBACK, {"review_id": value["review_id"]}) != value:
                         raise ValueError("saved mathematical feedback changed")
                 elif function["name"] == research_graph.SHARE:
-                    if not research_graph.graph_enabled(tools) or tools.role not in research_graph.WRITERS:
-                        raise ValueError("saved post outside research scope")
+                    research_graph.check_publication(tools, args)
                     research_graph.verify_post(root, args, message["tool_call_id"], record, tools.role, value)
                 elif function["name"] == "search_memory" and args.get("kind") == "graph":
-                    if not research_graph.graph_enabled(tools):
+                    if not research_graph.graph_access(tools):
                         raise ValueError("saved graph read outside research scope")
                     research_graph.remember_read(tools, args, value, replay=True)
                 elif function["name"] == "search_memory":
@@ -456,24 +455,8 @@ def _resume_messages(root, directory, context, capabilities, initial, *, legacy=
     return initial
 
 
-def _tool(name, description, properties, required):
-    return {
-        "type": "function",
-        "function": {
-            "name": name,
-            "description": description,
-            "parameters": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-                "additionalProperties": False,
-            },
-        },
-    }
-
-
 FILE_TOOLS = [
-    _tool(
+    function_tool(
         "read_file",
         "Read a content-aware text/PDF view. HTML CSS, fonts and binary assets are omitted. "
         "Use view=embedded for page data after search_file, not raw HTML. Coordinates apply to the selected "
@@ -493,7 +476,7 @@ FILE_TOOLS = [
         },
         ["path"],
     ),
-    _tool(
+    function_tool(
         "search_file",
         "Find literal keywords in a readable file without returning whole lines. "
         "Use view=embedded on an HTML source to locate dynamic-page data or script URLs; "
@@ -511,13 +494,13 @@ FILE_TOOLS = [
         },
         ["path", "query"],
     ),
-    _tool(
+    function_tool(
         "write_file",
         "Write a complete UTF-8 artifact to an assigned output path. Inputs are read-only.",
         {"path": {"type": "string"}, "content": {"type": "string"}},
         ["path", "content"],
     ),
-    _tool(
+    function_tool(
         "list_files",
         "List readable workspace files below a directory; no outside paths.",
         {
@@ -528,7 +511,7 @@ FILE_TOOLS = [
         ["path"],
     ),
 ]
-FETCH_TOOL = _tool(
+FETCH_TOOL = function_tool(
     "fetch_url",
     "Survey only: download and cache a complete public HTTP(S) document. Return extracted HTML/PDF/text "
     "with source references. Defaults: first 200 lines, response pages of 16000 characters. "
@@ -551,7 +534,7 @@ FETCH_TOOL = _tool(
 )
 
 
-MATH_TOOL = _tool(
+MATH_TOOL = function_tool(
     "run_python",
     "Execute one fresh isolated Python experiment with sympy and mpmath. Print results. "
     "No workspace, network, shell or persistent variables. Default 15s, maximum 30s and 24000 output bytes. "
@@ -560,7 +543,7 @@ MATH_TOOL = _tool(
     {"code": {"type": "string"}, "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 30}},
     ["code"],
 )
-MEMORY_TOOL = _tool(
+MEMORY_TOOL = function_tool(
     "search_memory",
     "Find committed prior attempts, blockers, checked sources and their dependencies or consumers. "
     "Rank full proofs and failure evidence with BM25. Search by mathematical terms, symbol or obligation ID. Results are navigation only. Check original scope and receipt.",
@@ -571,13 +554,13 @@ MEMORY_TOOL = _tool(
 
 
 def memory_tool(view):
-    if not research_graph.graph_enabled(view):
+    if not research_graph.graph_access(view):
         return MEMORY_TOOL if view.can_search_memory else None
     spec = MEMORY_TOOL["function"]
     props = spec["parameters"]["properties"]
     graph_only = not view.can_search_memory
     kinds = [] if graph_only else props["kind"]["enum"]
-    return _tool("search_memory", ("" if graph_only else spec["description"] + " ")
+    return function_tool("search_memory", ("" if graph_only else spec["description"] + " ")
                  + "Use kind=graph to read current research. Focus on target, a claim or method ID, or * for all. "
                  "Use after for newer posts and offset for the next page.",
                  {**props, "kind": {"type": "string", "enum": [*kinds, "graph"]},
@@ -585,7 +568,7 @@ def memory_tool(view):
                  ["kind"] if graph_only else [])
 
 
-RECALL_TOOL = _tool(
+RECALL_TOOL = function_tool(
     "recall_context", "Read an original exchange by message index after Codex compaction. Page using next_offset.",
     {"index": {"type": "integer"}, "offset": {"type": "integer"}}, ["index"],
 )
@@ -988,7 +971,7 @@ class ResponsesLLM(CodexLLM):
             )
             system = instructions + "\n\n" + system
         read_scope = "declared" if tools.declared_only else ledger_context.get("read_scope", "")
-        legacy = {
+        file_contract = {
             "system": system, "tools": [t["function"]["name"] for t in tool_specs],
             "request_contract": _contract(self.base_url, tool_specs, read_scope),
         }
@@ -1012,7 +995,7 @@ class ResponsesLLM(CodexLLM):
         # Older conversations already had recall/math tools, before the
         # role-scoped verification tools were introduced. Bind that exact
         # intermediate protocol as well as the original file-only protocol.
-        legacy = (legacy, {
+        prior_contracts = (file_contract, {
             "system": system, "tools": [t["function"]["name"] for t in tool_specs],
             "request_contract": _contract(self.base_url, tool_specs, read_scope),
         })
@@ -1083,7 +1066,7 @@ class ResponsesLLM(CodexLLM):
         )
         try:
             messages = _resume_messages(
-                root, directory, ledger_context, capabilities, messages, legacy=legacy
+                root, directory, ledger_context, capabilities, messages, prior_contracts=prior_contracts
             )
             tools.messages = messages
             view = ChatView(directory, messages)

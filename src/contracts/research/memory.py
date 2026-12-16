@@ -437,7 +437,7 @@ def prepare_outcomes(root: Path, ref: str, known: dict, *, methods_only=False) -
                 "statement_locator": locator, "scope_locator": locator,
             })
         data = {"schema_version": ROUTE_VERSION, "change_ref": ref, "obligations": rows}
-        graph = _prepare_route(root, ref, known, data, scoped_versions=True)
+        graph = prepare_route(root, ref, known, data, scoped_versions=True)
         if methods_only:
             for node in graph["obligations"]:
                 del node["parent_ids"], node["branch_id"]
@@ -447,12 +447,8 @@ def prepare_outcomes(root: Path, ref: str, known: dict, *, methods_only=False) -
         return {"framing_warning": f"Outcome DAG skipped for {ref}: {exc}"}
 
 
-def prepare_route(root: Path, ref: str, known: dict, *, scoped_versions: bool = False) -> dict:
-    """Bind proposed relations; parent edges do not grant implication authority."""
-    return _prepare_route(root, ref, known, read_json(root, ref), scoped_versions=scoped_versions)
-
-
-def _prepare_route(root: Path, ref: str, known: dict, data: dict, *, scoped_versions: bool) -> dict:
+def prepare_route(root: Path, ref: str, known: dict, data: dict, *, scoped_versions: bool) -> dict:
+    """Bind the Planner relations or Framer outcomes to their original source."""
     errors = _route_field_errors(root, data)
     if errors:
         raise ValueError("Invalid Planner fields: " + json.dumps(errors, ensure_ascii=False))
@@ -756,7 +752,7 @@ def checked_finding_statement(root: Path, source: str, receipt: str, *, target_i
     return verdict["summary"]
 
 
-def load_application_review(root: Path, app: dict) -> dict | None:
+def bound_application_review(root: Path, app: dict) -> tuple[dict | None, str]:
     """Resolve a scope's reference to the single, immutable manuscript review."""
     ref = str(
         Path(app["result_ref"]).parent
@@ -764,10 +760,10 @@ def load_application_review(root: Path, app: dict) -> dict | None:
         / f"application-{app['application_key']}.json"
     )
     if not (root / ref).is_file():
-        return None
+        return None, ""
     link = read_json(root, ref)
     if "pending_request_binding" in link and "verification_binding" not in link:
-        return None
+        return None, ""
     if "verification_binding" not in link:
         raise ValueError("application review has no bound manuscript verification")
     pointer = link["verification_binding"]
@@ -798,7 +794,7 @@ def load_application_review(root: Path, app: dict) -> dict | None:
     ):
         raise ValueError("application review has different dependencies")
     _check_scope_evidence(root, record, request, item, app)
-    return record
+    return record, pointer["ref"]
 
 
 def check_pinned_application(root, source, receipt, target_id, record, application):
@@ -935,8 +931,8 @@ def prepare_delta_payload(
     if "branch_id" in data:
         fields.add("branch_id")
     else:
-        from pace.runtime.prompts import shared_research
-        if not shared_research(root, methods_only=True):
+        from pace.runtime.prompts import research_graph_mode
+        if research_graph_mode(root) != "methods":
             raise ValueError("branch_id required")
     if set(data) != fields:
         raise ValueError("research_delta requires " + ", ".join(sorted(fields)))

@@ -75,7 +75,7 @@ editorial request. A reduction can be valuable even when the larger proof
 remains open. Reporter selects standalone results (`PUBLISH`), groups useful
 complementary cases (`MERGE`), and omits routine steps and duplicates (`SKIP`).
 Each grouped argument keeps its own hypotheses and text. No quota applies.
-The Host supplies the original texts and accepts only decisions for that batch.
+The runtime supplies the original texts and accepts only decisions for that batch.
 An unchanged batch reuses all decisions, including omissions. If editing fails,
 unaffected entries stay available and the pending edits can be retried at the
 next update or at final delivery.
@@ -213,9 +213,21 @@ its premises in one decision. Each ticket names the claims it investigates.
 The default is `target`. A question has one statement in `questions/`.
 Reuse its ID across methods. Give a changed statement a new ID. The assignment
 records the selected claims, inputs and review scope in `assignment/context.json`.
-Resume checks the bound sources. Weak and earlier turns use their saved protocols.
+Resume checks the bound sources. Earlier Planner turns use their saved protocols.
 
-A claim is a node. Each method explains how a group of premises jointly
+In new weak research turns, Planner records formal dependencies through its
+route submission. Authors can post findings, objections and replies on an
+existing obligation. Director, Planner and Prover can read these posts.
+Use `search_memory(kind="graph", focus="target")` to inspect the current work.
+Each group in `one_of_all_required` lists premises needed together. Different
+groups are alternatives. Follow `used_by` to find the affected conclusions.
+
+For both variants, parallel assignments from one decision count once when
+assessing repeated work. After two decisions revisit the same open claim
+without fresh usable evidence, Director receives a suggestion to check its
+downstream use and compare weaker premises. This never forces a dispatch.
+
+In standard research, a claim is a node. Each method explains how a group of premises jointly
 implies the claim. Methods can share premises or offer different proofs.
 Director, Research and the RCI conjecture and mechanism explorers can publish
 while peers are working. Prover can consult the graph. Reviewers, critics and
@@ -242,8 +254,10 @@ A question raised in a finding becomes a premise only when a method uses it.
 Posts appear as peers work. Each committed handoff adds one entry to
 `recent_attempts`, even if the author never posted. The entry links the assigned
 task, original, reported outcome and any obstacle or reopening condition.
-A delivery with no reported claim records only delivery. Manuscript checks
-describe the original. Application checks name a claim, argument and premises.
+The `reported_by` field distinguishes author assessments, Reporter summaries,
+runtime notices and whole-candidate reviews. Historical receipts may identify
+the previous host workflow. Delivery alone grants no mathematical credit.
+Manuscript checks describe the original. Application checks name a claim, argument and premises.
 Only independent verification can establish a use. Whole-target coverage
 is determined separately by the Auditor and Kernel.
 
@@ -252,13 +266,11 @@ Use `after` for new posts, handoffs and application reviews on that focus.
 Omit it to see current evidence holds and manuscript checks. Resume reuses
 prior tool replies and rebuilds attempts from the same committed receipts.
 An objection highlights the affected inference and leaves independent methods
-available. When two consecutive decisions revisit an open claim without a
-checked advance, Director is prompted to reconsider what the consumer needs.
-The prompt leaves scheduling to Director.
+available.
 
 Required reading and on-demand archives have separate lists, but both grant
 read-only access through the compatible API's file tools. The Director can follow
-the Host's problem and memory indexes; task roles use their saved archive lists.
+the problem and memory indexes; task roles use their saved archive lists.
 The private catalogue resolves findings to their exact originals and reviews across turns. An
 arbitrary link in a manuscript does not grant additional access, and blind probes
 retain only their supplied statement and permitted assumptions.
@@ -273,7 +285,7 @@ Director can start again from the original goal, weaken an intermediate
 requirement or continue a method with new evidence.
 
 For `standard`, an auxiliary lemma can be used provisionally in the next
-proof. The Host queues applications for open target requirements,
+proof. The runtime queues applications for open target requirements,
 or for assigned obligations in a specific `REASSESS` dispatch. Other proposed
 uses remain in the original handoff. In new standard research turns, request an
 immediate manuscript check when a route decision depends on the claim, another
@@ -283,15 +295,17 @@ The Auditor focuses on coverage and can return a documented structural failure
 to the author. The Kernel then checks the revised candidate before acceptance.
 On new standard turns its mathematical receipt contains the verdict, a short
 reason (`summary`) and the relevant passage (`proof_location`). A PASS also
-requires explicit publication eligibility and a findings action. The Host uses
+requires explicit publication eligibility and a findings action. The runtime uses
 a failed judgment directly for repair. Method cards and historical sources
 are available on demand. A separate reusable lemma requires its own scoped
 authorization. If publication fields are missing or an UPDATE references an
 unknown finding, a correction uses the saved mathematical judgment and repairs
-only the affected controls. The Host drops malformed optional lemma exports
+only the affected controls. The runtime drops malformed optional lemma exports
 while retaining the valid verdict and any independently authorized exports.
 
-For `weak`, complete auxiliary results and proposed uses keep their detailed
+For `weak`, Reporter reads each handoff with the assigned route and original
+inputs. The runtime restores the branch, obligation IDs and application IDs
+from the assignment and receipt. Complete auxiliary results and proposed uses keep their detailed
 independent checks. The verifier reads the original and supporting evidence and
 judges each use under its own premises. Auditor and Kernel both review the
 whole candidate after a completed audit, including an audit that finds a gap.
@@ -312,19 +326,32 @@ records an inconclusive comparison. Missing or incompatible evidence leaves
 the comparison empty. This advice cannot change the acceptance decision,
 the audited scope or permission to reuse a result.
 
+In standard research the Director chooses methods and decides when to revisit a
+claim. The runtime schedules the chosen tasks, enforces budgets and restores
+checkpoints. Host checks are read-only Python functions. They validate handoffs,
+graph references and verification bindings without calling a model or writing
+state. The graph stores the results and attaches later checks to the same
+attempt. Exploratory methods can refer back to earlier claims. A cycle in the
+premises of a proof cannot authorize its use.
+
 Each completed Research, Prover or RCI handoff produces `roundN/progress.md` and
 `roundN/research_delta.json`. In standard research, a Research or RCI author can identify
 a scoped local result (`LOCAL_RESULT`) or a method obstruction (`METHOD_OBSTRUCTION`)
-with a structured assessment bound to its original. A single submission without
-that assessment is `MANUSCRIPT_DELIVERED`. It still goes to any requested review
-and earns no automatic progress credit. Reporter interprets ambiguous joint
-submissions. A label in manuscript prose has no effect on the counters.
-On a work order, Director can specify the exact obligation and premise files for an independent check in `review_uses`. With a unique original, the Host queues that check, including a self-contained use with an explicit empty premise list. Reporter identifies the original or dependencies when their correspondence is unclear. Whole candidates go through Auditor and Kernel first. Reporter does not write proofs, retrieve sources,
+with a structured assessment bound to its original. A blocked author can give
+`reopen_condition` explicitly. The runtime records a clear assessment without
+a model call. In new standard research turns Reporter reads an unannotated
+original, identifies the result or obstacle under its actual assumptions and
+supplies a reopening condition only when documented. Reporter also interprets
+joint submissions. If the documents establish only delivery, the outcome is
+`MANUSCRIPT_DELIVERED`. Requested reviews remain pending. A label in prose
+does not count as evidence. Old `decision/v5` turns keep the direct delivery
+record for an unannotated single original.
+On a work order, Director can specify the exact obligation and premise files for an independent check in `review_uses`. With a unique original, the runtime queues that check, including a self-contained use with an explicit empty premise list. Reporter identifies the original or dependencies when their correspondence is unclear. Whole candidates go through Auditor and Kernel first. Reporter does not write proofs, retrieve sources,
 or authorize acceptance. Intermediate derivations can inform the next task as
 provisional evidence. Reporter identifies any manuscript that needs independent
 review now and any established application to an eligible obligation. The finding verifier
 reads the original and its direct evidence, gives a separate verdict for each
-proposed use, and returns concise reasons. The Host records exact versions and
+proposed use, and returns concise reasons. The research graph records exact versions and
 projects the readable review for a compact receipt. A cited current finding is resolved to its original
 and review. A task that received an earlier snapshot keeps that version. For
 a standard-mode check with an authorized, version-bound verdict with a checked statement, the verifier
@@ -333,7 +360,7 @@ the applications but the manuscript check is interrupted, a manuscript-only
 retry uses its saved evidence and preserves the application decisions. RCI
 subphases do not each call Reporter. In turns with Planner, it writes `route_relations.json`
 for dependency changes. In a local revision it can declare
-`relations_unchanged` in the patch so the Host records an empty change.
+`relations_unchanged` in the patch so the runtime records an empty change.
 In new standard research turns, a scoped application brings its original argument
 and verdict into the next Research task. Earlier premises, the full review and
 related Critic derivations remain available on demand. A reassessment includes

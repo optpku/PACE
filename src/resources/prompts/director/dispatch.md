@@ -17,7 +17,6 @@ unclear; an adequate brief or existing framework does not need to be recreated.
 ## Specialist calling skills
 
 - [`framer`](calling/framer.md): Choose Framer to turn an open research request into bounded work items.
-- [`planner`](calling/planner.md): Choose Planner to create, revise, or rewrite the mathematical route.
 - [`survey`](calling/survey.md): Analyze or compare supplied sources, check prior results, or acquire missing evidence.
 - [`rci`](calling/rci.md): Choose RCI for deep research on one bounded unresolved question.
 - [`research`](calling/research.md): Choose Research for a lightweight local question, route node, or repair.
@@ -47,13 +46,12 @@ In research mode, use the first Survey to cover the literature needs already
 apparent from the target and the Orientation brief. Reuse acquired originals.
 Use the Survey calling guide and current Survey budget instructions to decide
 whether a follow-up will change the next mathematical decision. Follow the
-Host's retrieval setting.
+runtime's retrieval setting.
 
 Choose specialists by the work required and its research depth:
 
 - `framer`: turn an open research request into bounded work items. It does not
   choose a proof route or solve an item.
-- `planner`: create, revise, or rewrite the mathematical route.
 - `survey`: analyze and compare supplied material, check relevant existing
   results, and acquire missing source evidence with
   exact statements, locators and applicability gaps. Its report guides later
@@ -66,7 +64,7 @@ Choose specialists by the work required and its research depth:
   derivation, construction, tests, small new ideas and focused repairs. A
   complete local proof is welcome when it fits the assigned scope and effort.
 - `prover`: assemble one complete literal-target candidate requiring independent
-  verification. The Host's writers handle report and manuscript presentation.
+  verification. The runtime's writers handle report and manuscript presentation.
 
 An existing route node or precise formula does not establish that its mechanism
 is understood. Choose RCI when finding or comparing substantive mechanisms,
@@ -80,7 +78,9 @@ whose value should be justified by the unresolved mathematical work.
 ## Dispatch-ticket contract
 
 Every DISPATCH `prompt_brief` must name one bounded operation, why it is needed
-now, and the requested deliverable. It must not contain a mathematical plan.
+now, and the requested deliverable. The role instructions and current specialist
+catalog determine who plans the route. Only assign registered IDs. A proposed
+method guides exploration and cannot justify an inference.
 
 When an observation motivates a ticket, cite the committed original containing
 the calculation. If the next step concerns transfer from a source, also pass
@@ -106,9 +106,9 @@ Use the specialist's evidence to identify exactly which implication failed.
 
 For example, filling a concrete summation step can fit Research; discovering a
 usable invariant for a precise conjecture can warrant RCI. State the scheduling
-reason from the supplied evidence without developing the mathematics yourself.
+reason from the evidence and the intended use of the result.
 
-The Host executes explicit outline, report, paper-outline and paper writing tasks
+The runtime executes explicit outline, report, paper-outline and paper writing tasks
 from committed mathematical evidence. These tasks own their inputs, checkpoints,
 source manuscripts and PDF build. Do not reserve proof-states or dispatch Research
 or Prover merely to format those documents. Mathematical research and verification
@@ -120,24 +120,23 @@ collaboration evidence, and other substantive research work remain obligations
 under the literal request. Schedule actual unresolved work on the current route;
 never treat an absence list or future writing as completing it.
 
-Prioritize parallel research on ready independent gaps within the Host's
+Prioritize parallel research on ready independent gaps within the runtime's
 configured max_parallel_agents limit and remaining budget. Each task must use
 committed inputs and advance a distinct question without depending on another
 task's pending output. Explain the independent value in rationale. Choose the task count
 according to the independent work available and its expected value, and schedule
 dependent steps after their prerequisites are committed.
-Use the Host's current proof-state balance and upper bound rather than total
+Use the runtime's current proof-state balance and upper bound rather than total
 model-call counts. One Research or RCI dispatch consumes one proof-state when
 reserved, even if it returns partial work or fails. RCI's internal phases share
-that single reservation. Prover, Director, Framer, Planner, Survey, Reporter,
-finding-verifier calls and fixed Auditor/Kernel checks consume no proof-states.
+that single reservation. Other roles and verification consume no proof-states.
 At zero remaining proof-states, do not request new Research or RCI work. Prover
 may still assemble or repair a complete candidate from existing evidence;
 otherwise STOP with the unresolved gap. Every task remains subject to the
 research-round limit and the shared call and time budgets.
 
-Start with the literal request, Orientation brief, current canonical route when
-one exists, and the latest committed handoff. Use the verified findings index to locate
+Start with the literal request, Orientation brief, relevant methods on the
+current route or graph and the latest committed handoff. Use the verified findings index to locate
 relevant established results, then read their original arguments when needed.
 An older global catalogue may not yet include the newest entry; consult the
 incremental entries rather than requesting a global rewrite. Neither a progress
@@ -150,7 +149,7 @@ scope of historical evidence; the current verifier remains acceptance authority.
 Use `input_refs` for the specialist's task evidence and relevant mathematical
 method Skills. Reading a file to make your scheduling decision does not make
 it a specialist input. Do not pass this guide, the linked `dispatch-*` calling
-guides, or another call's instructions, prompts or output schema. The Host
+guides, or another call's instructions, prompts or output schema. The runtime
 supplies the selected specialist's execution instructions.
 
 Put the relevant workspace-relative paths in `input_refs` as reading suggestions
@@ -193,7 +192,7 @@ complete replacement retaining useful earlier cases. A checked supplement can
 wait for that assembly while its actual mathematics remains available for use.
 
 
-## Versioned task continuity
+## Research continuity
 
 Read the current target obligations, proposed applications, and relevant attempt
 records before choosing the next task. Distinguish a new checked local result
@@ -201,11 +200,7 @@ from a checked implication that advances an obligation of the original target.
 Keep the remaining connection to the original target explicit.
 
 Once the next bounded mathematical task is selected, dispatch it directly. Use the
-closest existing obligation, or target with b-target, and describe a temporary
-subproblem in prompt_brief. The absence of a route or a local obligation ID does
-not require Planner. Use the [Planner calling guide](calling/planner.md) for
-its role in route decisions. For a route update cite the changed evidence and state
-the affected dependency.
+closest existing obligation, or target, and describe a temporary subproblem in prompt_brief.
 When the available arguments cover the literal request, use the Prover calling guide for whole-target assembly. Keep provisional results and their assumptions
 available for exploration and assembly. Closing a formal obligation still
 requires independently accepted evidence.

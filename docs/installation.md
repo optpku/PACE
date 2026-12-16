@@ -19,7 +19,7 @@ PACE invokes Codex CLI with `--dangerously-bypass-approvals-and-sandbox` for una
 
 ## 1. Install the local source
 
-Clone the default `main` branch. To select `codex` explicitly, add `--branch codex` to the clone command.
+Clone the default `main` branch.
 
 ```bash
 git clone https://github.com/optpku/PACE.git

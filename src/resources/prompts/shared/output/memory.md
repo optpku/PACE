@@ -1,9 +1,9 @@
 # Research memory
 
 When this task produces a durable lesson, write a concise Chinese Markdown note
-to the Host-assigned memory draft path in the same call. No note is needed for
+to the assigned memory draft path in the same call. No note is needed for
 routine work without new information. Write only within your assigned task;
-the parent Host publishes shared memory after committing the task.
+the runtime publishes shared memory after committing the task.
 
 State the exact mathematical claim or failed implication, its assumptions and
 scope, what was established, and what remains open. Link the original argument,

@@ -162,13 +162,12 @@ class DirectorProtocolError(ValueError):
 def director_decision_schema(
     *, survey_calls_remaining: int = MAX_SURVEY_CALLS, memory_enabled: bool = False,
     standard: bool = False, scope_aware: bool = False,
-    direct_proof: bool = False, shared_graph: bool = False, refill: bool = False,
-    legacy_branches: bool = False,
+    direct_proof: bool = False, methods_only: bool = False, refill: bool = False,
     max_parallel_agents: int = 2,
 ) -> dict[str, Any]:
     """Describe scheduling fields; input paths are reading suggestions."""
 
-    specialists = DISPATCHABLE_AGENT_IDS - ({"planner"} if shared_graph else set())
+    specialists = DISPATCHABLE_AGENT_IDS - ({"planner"} if methods_only else set())
     if refill:
         specialists = {"research", "rci"}
     task_fields = {
@@ -262,9 +261,8 @@ def director_decision_schema(
                 "type": "array", "items": use,
                 "description": "Optional independent checks on the assigned original. List each requested obligation and its exact premises. An empty premise list means a self-contained argument. Omit premise_refs if the premises need identification.",
             }
-        if shared_graph:
-            if not legacy_branches:
-                fields.pop("branch_id")
+        if methods_only:
+            fields.pop("branch_id")
             purpose = fields["next_step_kind"]
             purpose["enum"] = [k for k in purpose["enum"] if k not in ROUTE_UPDATES | {"INITIAL_PLAN"}]
             if refill:
@@ -281,12 +279,6 @@ def director_decision_schema(
             "explicitly. For other roles an omitted or empty purpose defaults to CONTINUE.",
         }
     return schema
-
-
-def dispatchable_agent_ids() -> tuple[str, ...]:
-    """Return deterministic registry order for Host dispatch validation."""
-
-    return tuple(SPECIALIST_REGISTRY)
 
 
 def specialist_spec(agent_id: str) -> SpecialistSpec:
@@ -619,10 +611,10 @@ def director_obligation_errors(
     known = set(inputs.get("claim_ids", inputs.get("obligation_versions", {})))
     extra = {}
     if root is not None:
-        from pace.runtime.prompts import shared_research
+        from pace.runtime.prompts import research_graph_mode
         from pace.runtime.research_graph import new_claims
 
-        if task.agent_id == "planner" and shared_research(root):
+        if task.agent_id == "planner" and research_graph_mode(root) == "methods":
             yield DirectorProtocolError("Propose a method directly and assign the mathematical work.", field="agent_id")
             return
         extra = new_claims(root, task.obligation_ids, known)
@@ -639,7 +631,7 @@ def director_obligation_errors(
         yield DirectorProtocolError("memory dispatch requires branch_id", field="branch_id")
         return
     obligation_branches = {**inputs.get("open_obligations", {}), **inputs.get("other_obligation_branches", {}),
-                           **inputs.get("obligation_branches", {}), **{k: v["branch_id"] for k, v in extra.items()}}
+                           **inputs.get("obligation_branches", {})}
     owners = {obligation_branches[ident] for ident in task.obligation_ids if ident in obligation_branches}
     if not owners or owners == {task.branch_id}:
         return
@@ -847,7 +839,6 @@ __all__ = [
     "DirectorProtocolError",
     "SpecialistSpec",
     "director_decision_schema",
-    "dispatchable_agent_ids",
     "parse_director_decision",
     "specialist_spec",
     "validate_director_decision",

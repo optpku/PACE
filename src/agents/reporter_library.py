@@ -46,7 +46,7 @@ reviews, round numbers or agent commentary. Use only the supplied ids and materi
 
 
 def edit_results(*, llm, root: Path, new: dict, retained: dict, previous: str, accept):
-    """One batch per committed change. Only the Host can write the projection."""
+    """One batch per committed change. The results store writes the validated selection."""
     decision = closed_object({
         "id": {**STRING, "enum": list(new)},
         "action": {**STRING, "enum": ["PUBLISH", "MERGE", "SKIP"]},

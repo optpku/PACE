@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from pace.artifacts.library import refresh_library
+from pace.artifacts.library import editorial_request, library_items, render_library
 from pace.artifacts.results import (
     FINDINGS_ARCHIVE_REF,
     FINDINGS_STATE_REF,
@@ -21,13 +21,20 @@ from pace.artifacts.workspace import RunWorkspace, _write_text_atomic, work_ref
 logger = logging.getLogger(__name__)
 
 
-def refresh_findings_indexes(workdir: Path, *, incremental: bool = False, terminal=None, reporter_llm=None) -> list[str]:
+def refresh_findings_indexes(workdir: Path, *, incremental: bool = False, terminal=None, editor=None) -> list[str]:
     """Regenerate the detachable library separately from private provenance."""
     root = Path(workdir)
     ledger = root / FINDINGS_STATE_REF
     document = root / FINDINGS_ARCHIVE_REF
     state = _read_state(ledger, {"entries": [], "publications": []})
-    reader_refs = refresh_library(root, state, terminal=terminal, reporter_llm=reporter_llm)
+    items = library_items(root, state, terminal)
+    if editor is not None:
+        try:
+            if batch := editorial_request(root, items):
+                editor(**batch)
+        except Exception:
+            logger.warning("Results Library edit deferred. Keeping checked selections.", exc_info=True)
+    reader_refs = render_library(root, items)
     if (incremental and document.is_file() and ledger.is_file()
             and document.stat().st_mtime_ns > ledger.stat().st_mtime_ns):
         return reader_refs
@@ -62,7 +69,7 @@ def refresh_findings_indexes(workdir: Path, *, incremental: bool = False, termin
 
 
 def publish_stage_findings(
-    *, workdir: Path, completed_result_refs, accepted_candidate_refs: tuple[str, ...] = (), reporter_llm=None
+    *, workdir: Path, completed_result_refs, accepted_candidate_refs: tuple[str, ...] = (), editor=None
 ) -> None:
     """Publish only the receipts already delivered by independent turn-level checks."""
     from pace.contracts.research.memory import check_finding_record
@@ -125,12 +132,12 @@ def publish_stage_findings(
                 )
     refresh_application_memory(root)
     if has_review or (root / work_ref(root, "state/consultations")).is_dir():
-        refresh_findings_indexes(root, incremental=True, reporter_llm=reporter_llm)
+        refresh_findings_indexes(root, incremental=True, editor=editor)
     update_research_costs(root)
     refresh_memory_index(root)
 
 
-def publish_terminal_report(ws: RunWorkspace, report: dict[str, Any], *, reporter_llm=None) -> dict[str, Any]:
+def publish_terminal_report(ws: RunWorkspace, report: dict[str, Any], *, editor=None) -> dict[str, Any]:
     """Publish terminal authority and retain cumulative verified findings."""
     refs = report["artifact_refs"]
     if report.get("operational_reason_code") == "finding_publication_incomplete":
@@ -176,7 +183,7 @@ def publish_terminal_report(ws: RunWorkspace, report: dict[str, Any], *, reporte
                 ),
                 publication=resolved["kernel"]["publication"],
             )
-            refs["findings"] = refresh_findings_indexes(ws.root, terminal=report, reporter_llm=reporter_llm)
+            refs["findings"] = refresh_findings_indexes(ws.root, terminal=report, editor=editor)
             report["publication_status"] = (
                 "PUBLISHED" if published_ref else "NO_PUBLICATION"
             )
@@ -193,7 +200,7 @@ def publish_terminal_report(ws: RunWorkspace, report: dict[str, Any], *, reporte
         (ws.root / FINDINGS_STATE_REF).is_file() or (ws.root / work_ref(ws.root, "state/consultations")).is_dir()
     ):
         refs["findings"] = refresh_findings_indexes(
-            ws.root, incremental=True, terminal=report, reporter_llm=reporter_llm,
+            ws.root, incremental=True, terminal=report, editor=editor,
         )
     from pace.contracts.research.memory import enabled
 

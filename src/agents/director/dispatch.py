@@ -1,4 +1,4 @@
-"""Default Host adapters for one Director-led specialist call.
+"""Runtime adapters for one Director-led specialist call.
 
 The Global Research Director decides what to ask, and the Prompt Composer
 assembles the specialist prompt. This module supplies the narrow execution
@@ -38,7 +38,7 @@ from pace.contracts.research.director_protocol import (
 )
 from pace.contracts.research.progress import author_progress
 from pace.runtime.json_values import load_model_json, unwrap_json_response
-from pace.runtime.prompts import render_prompt_template, shared_research
+from pace.runtime.prompts import render_prompt_template, research_graph_mode
 from pace.runtime.semantic import (
     ArtifactCallHandle,
     begin_artifact_call,
@@ -51,7 +51,7 @@ SPECIALIST_STAGE = "DIRECTOR_LED_SPECIALIST"
 
 @dataclass(frozen=True, slots=True)
 class SpecialistAdapterResult:
-    """Terminal Host handoff for one specialist call."""
+    """Terminal runtime handoff for one specialist call."""
 
     agent_id: str
     status: str
@@ -83,7 +83,7 @@ def build_default_specialist_handlers(
 ) -> dict[str, Callable[..., dict[str, Any]]]:
     from pace.agents.rci.assignment import build_rci_handler
 
-    excluded = {"rci", "planner"} if shared_research(workdir) else {"rci"}
+    excluded = {"rci", "planner"} if research_graph_mode(workdir) == "methods" else {"rci"}
     handlers: dict[str, Callable[..., dict[str, Any]]] = {
         agent: partial(run_specialist, agent_id=agent, workdir=workdir,
                        llm=survey_llm if agent == "survey" else llm)
@@ -130,7 +130,7 @@ def run_specialist(
 
     normalized_agent = str(agent_id or "").strip()
     try:
-        if normalized_agent == "planner" and shared_research(workdir):
+        if normalized_agent == "planner" and research_graph_mode(workdir) == "methods":
             raise ValueError("The Director plans this turn directly")
         spec = specialist_spec(normalized_agent)
     except ValueError as exc:

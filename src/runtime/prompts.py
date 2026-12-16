@@ -20,42 +20,46 @@ def prompt_root(workdir: Path) -> Path:
     return Path(workdir).resolve() / work_ref(workdir, "resources") / "prompts"
 
 
-def standard_workflow(workdir: Path, *, turn_id: str | None = None) -> bool:
-    """Select the complete protocol frozen by the owning turn."""
+def _manifest(workdir: Path, *, turn_id=None) -> dict:
     path = Path(workdir) / work_ref(workdir, "resources/manifest.json", turn_id=turn_id)
     if not path.is_file():
-        return False
-    return _standard_manifest(json.loads(path.read_text(encoding="utf-8")))
+        return {}
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    _validate_protocol(manifest)
+    return manifest
+
+
+def standard_workflow(workdir: Path, *, turn_id: str | None = None) -> bool:
+    """Select the verification policy frozen by the owning turn."""
+    return _manifest(workdir, turn_id=turn_id).get("resource_variant") == "standard"
+
+
+def _research_manifest(workdir: Path) -> dict:
+    policy = Path(workdir) / work_ref(workdir, "state/research_execution_policy.json")
+    if policy.is_file() and json.loads(policy.read_text())["mode"] == "research":
+        return _manifest(workdir)
+    return {}
 
 
 def standard_research(workdir: Path) -> bool:
-    policy = Path(workdir) / work_ref(workdir, "state/research_execution_policy.json")
-    return (policy.is_file() and json.loads(policy.read_text())["mode"] == "research"
-            and standard_workflow(workdir))
+    return _research_manifest(workdir).get("resource_variant") == "standard"
 
 
 _SHARED_GUIDE = "prompts/director/shared_research.md"
 
 
-def shared_research_snapshot(workdir: Path, *, methods_only=False) -> bool:
-    """Choose roles from the owning turn even before its execution policy is written."""
-    folder = prompt_root(workdir).parent
-    path = folder / "manifest.json"
-    if not path.is_file():
-        return False
-    manifest = json.loads(path.read_text(encoding="utf-8"))
-    if not _standard_manifest(manifest) or _SHARED_GUIDE not in manifest.get("files", []):
-        return False
-    if not (folder / _SHARED_GUIDE).is_file():
+def research_graph_mode(workdir: Path, *, snapshot_only=False) -> str | None:
+    """The role harness is built before the execution policy is written."""
+    manifest = _manifest(workdir) if snapshot_only else _research_manifest(workdir)
+    mode = manifest.get("research_graph")
+    if mode and not (prompt_root(workdir).parent / _SHARED_GUIDE).is_file():
         raise ValueError(f"resource snapshot is incomplete: {_SHARED_GUIDE}")
-    return not methods_only or manifest.get("research_graph") == "methods"
+    return mode
 
 
-def shared_research(workdir: Path, *, methods_only=False) -> bool:
-    """Only research tasks in a graph-enabled turn can use its tools."""
-    policy = Path(workdir) / work_ref(workdir, "state/research_execution_policy.json")
-    return (policy.is_file() and json.loads(policy.read_text())["mode"] == "research"
-            and shared_research_snapshot(workdir, methods_only=methods_only))
+def reporter_reads_originals(workdir: Path) -> bool:
+    """Frozen v5 turns retain the delivery-only shortcut for unannotated originals."""
+    return _manifest(workdir).get("research_handoff") == "decision/v6"
 
 
 def rci_local_handoff_template(workdir: Path) -> str | None:
@@ -74,7 +78,7 @@ def scoped_finding_review(workdir: Path) -> bool:
     return standard_research(workdir) and (prompt_root(workdir) / "finding_verifier/scoped_review.md").is_file()
 
 
-def _standard_manifest(manifest: dict) -> bool:
+def _validate_protocol(manifest: dict) -> None:
     if not isinstance(manifest, dict):
         raise ValueError("resource snapshot manifest must be a JSON object")
     variant = manifest.get("resource_variant")
@@ -82,7 +86,13 @@ def _standard_manifest(manifest: dict) -> bool:
             or variant not in {"standard", "weak"}
             or manifest.get("verification_policy") != ("on_demand/v1" if variant == "standard" else "detailed/v1")):
         raise ValueError("unsupported resource snapshot protocol; use this run's original PACE version")
-    return variant == "standard"
+    files = manifest.get("files", [])
+    if not isinstance(files, list) or not all(isinstance(ref, str) for ref in files):
+        raise ValueError("invalid resource snapshot file list")
+    mode = manifest.get("research_graph")
+    guide = _SHARED_GUIDE in files
+    if (mode is not None and mode != ("methods" if variant == "standard" else "planner")) or guide != (mode is not None):
+        raise ValueError("unsupported research graph snapshot; use this run's original PACE version")
 
 
 def skill_index_ref(workdir: Path) -> str | None:
@@ -207,8 +217,8 @@ def materialize_run_resources(
             ),
         }
         if resource_variant == "standard":
-            manifest["research_handoff"] = "decision/v5"
-            manifest["research_graph"] = "methods"
+            manifest["research_handoff"] = "decision/v6"
+        manifest["research_graph"] = "methods" if resource_variant == "standard" else "planner"
         (temporary / "manifest.json").write_text(
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
         )
@@ -231,16 +241,14 @@ def validate_resource_snapshot(destination: Path, *, resource_variant: str) -> N
         "templates/neurips2026/neurips_2026.sty",
         "skills/direct-proving-and-gap-closure/SKILL.md",
     }
-    standard = _standard_manifest(manifest)
-    if manifest.get("research_handoff") != ("decision/v5" if standard else None):
+    _validate_protocol(manifest)
+    standard = manifest["resource_variant"] == "standard"
+    if manifest.get("research_handoff") not in ({"decision/v5", "decision/v6"} if standard else {None}):
         raise ValueError("unsupported resource snapshot protocol; use this run's original PACE version")
-    files = manifest.get("files")
-    if not isinstance(files, list) or not all(isinstance(ref, str) for ref in files):
-        raise ValueError("invalid resource snapshot file list")
-    if "research_graph" in manifest and (
-        manifest["research_graph"] != "methods" or not standard or _SHARED_GUIDE not in files
-    ):
-        raise ValueError("invalid method graph snapshot")
+    files = manifest.get("files", [])
+    if "research_graph" in manifest:
+        required.update({"prompts/reporter/decision_role.md", "prompts/reporter/decision_task.md",
+                         "prompts/reporter/decision_correction.md"})
     if standard and _SHARED_GUIDE in files:
         required.update({"prompts/director/catalog.md", "prompts/director/dispatch.md"})
         if "prompts/director/calling/planner.md" in files:
@@ -267,8 +275,8 @@ def validate_resource_snapshot(destination: Path, *, resource_variant: str) -> N
         or not required.issubset(files)
     ):
         raise ValueError("resource snapshot manifest differs from the saved policy")
-    for ref in manifest["files"]:
-        path = Path(ref) if isinstance(ref, str) else Path("..")
+    for ref in files:
+        path = Path(ref)
         if (
             path.is_absolute()
             or ".." in path.parts

@@ -59,10 +59,10 @@ def propose(engine, state, manifest, completed, free, control_context):
     context = _read_json(engine.workdir / engine._round_ref(first, "director_context.json"))
     inputs = context["decision_inputs"].copy()
     inputs.update(proof_states_remaining=left, research_rounds_remaining=rounds)
-    from pace.runtime.prompts import shared_research
-    from pace.runtime.research_graph import brief
+    from pace.runtime.prompts import research_graph_mode
+    from pace.agents.director.context import graph_brief
 
-    shared = shared_research(engine.workdir)
+    graph_mode = research_graph_mode(engine.workdir)
     summary = []
     for i, ticket in enumerate(manifest["tasks"], first):
         result = completed.get(i)
@@ -72,7 +72,7 @@ def propose(engine, state, manifest, completed, free, control_context):
         if result and result.last_specialist_result_ref in result.completed_result_refs:
             row["status"] = "HANDOFF_READY"
             progress = engine.workdir / engine._round_ref(i, "progress.md")
-            if not shared and progress.is_file() and not progress.is_symlink():
+            if graph_mode != "methods" and progress.is_file() and not progress.is_symlink():
                 row["unverified_report"] = progress.read_text(encoding="utf-8")[:700]
         summary.append(row)
     instructions = (
@@ -82,11 +82,11 @@ def propose(engine, state, manifest, completed, free, control_context):
         "If waiting for evidence, planning, or assembly is better, choose STOP with "
         "NO_ACTIONABLE_TASK and a rationale. This only drains the batch.\n"
         + json.dumps(summary, ensure_ascii=False))
-    if shared and not path.is_file():
+    if graph_mode and not path.is_file():
         # Keep the initial prompt stable across a retry, even if other workers finished.
         frozen = path.with_name(f"refill-context-{index}.json")
         if not frozen.is_file():
-            _write_json_atomic(frozen, {"instructions": instructions + brief(engine.workdir), "capacity": capacity})
+            _write_json_atomic(frozen, {"instructions": instructions + graph_brief(engine.workdir), "capacity": capacity})
         request = _read_json(frozen)
         instructions = request["instructions"]
         if "claim_ids" in inputs:
@@ -132,7 +132,7 @@ def propose(engine, state, manifest, completed, free, control_context):
     if not proposed:
         return None
     contexts = list(manifest["contexts"])
-    decision_ref = path.relative_to(engine.workdir).as_posix() if shared else ""
+    decision_ref = path.relative_to(engine.workdir).as_posix() if graph_mode else ""
     for i, task in enumerate(proposed, index):
         refs = engine._assignment_input_refs(task, i, snapshot_round=first, decision_ref=decision_ref)
         contexts.append({"round_index": i, "input_refs": list(refs), **engine._context_binding(i)})

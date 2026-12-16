@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -203,9 +204,6 @@ def _project_terminal_result(
     _validate_terminal_report_binding(workspace, report, refs)
     visible_refs = {**refs, **writing_artifacts(workspace.root)}
 
-    def resolve_artifact(name: str) -> Path | None:
-        return _bound_artifact(workspace, visible_refs, name)
-
     from pace.artifacts.events import read_events
 
     profile = workspace.path(work_ref(workspace.root, "events.jsonl"))
@@ -215,7 +213,7 @@ def _project_terminal_result(
     return envelope.project(
         run_root=workspace.root,
         default_problem_id=workspace.problem_id,
-        resolve_artifact=resolve_artifact,
+        resolve_artifact=partial(_bound_artifact, workspace, visible_refs),
         profile_file=profile if profiled else None,
         final_report_file=workspace.path(work_ref(workspace.root, "final_report.json")),
     )

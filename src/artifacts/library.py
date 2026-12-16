@@ -241,26 +241,25 @@ def _scope(root, items, choices):
                                              if d["action"] != "SKIP")])
 
 
-def _select(root, items, reporter_llm):
-    from pace.agents.reporter_library import edit_results
-
+def editorial_request(root, items):
+    """Expose only pending texts to Reporter. A plain rebuild never runs an agent."""
     cache = _read_state(root / _SELECTION, {})
     choices = _retained(items, cache.get("decisions", {}))
     pending = {i: {k: v for k, v in item.items() if k not in {"version", "body"}}
                for i, item in items.items() if i not in choices}
-    if pending and reporter_llm is not None:
-        retained = {i: {"title": d["title"], "source": items[i]["source"]}
-                    for i, d in choices.items() if d["action"] == "PUBLISH"}
-        previous = root / FINDINGS_LIBRARY_REF
-        try:
-            edit_results(
-                llm=reporter_llm(), root=root, new=pending, retained=retained,
+    if not pending:
+        return None
+    retained = {i: {"title": d["title"], "source": items[i]["source"]}
+                for i, d in choices.items() if d["action"] == "PUBLISH"}
+    previous = root / FINDINGS_LIBRARY_REF
+    return dict(root=root, new=pending, retained=retained,
                 previous=previous.read_text() if previous.is_file() else "",
-                accept=lambda payload: _accept(root, items, choices, pending, cache, payload),
-            )
-        except Exception:
-            logger.warning("Results Library edit deferred. Keeping checked selections.", exc_info=True)
-        choices = _retained(items, cache.get("decisions", {}))
+                accept=lambda payload: _accept(root, items, choices, pending, cache, payload))
+
+
+def _selection(root, items):
+    cache = _read_state(root / _SELECTION, {})
+    choices = _retained(items, cache.get("decisions", {}))
     gap = cache.get("gap") if cache.get("scope") == _scope(root, items, choices) else ""
     goal = cache.get("goal", "") if cache.get("turn") == current_turn(root) else ""
     return choices, goal, gap
@@ -351,13 +350,16 @@ def _withdraw(root, documents):
                 path.rename(backup)
 
 
-def refresh_library(root: Path, state: dict, *, terminal=None, reporter_llm=None) -> list[str]:
+def library_items(root: Path, state: dict, terminal=None) -> dict:
     root = root.resolve()
     if terminal is None:
         terminal = _read_state(root / work_ref(root, "final_report.json"), {})
-    items = _collect(root, state, terminal)
+    return _collect(root, state, terminal)
+
+
+def render_library(root: Path, items: dict) -> list[str]:
     try:
-        return _render(root, items, *_select(root, items, reporter_llm))
+        return _render(root, items, *_selection(root, items))
     except (OSError, ValueError, KeyError, TypeError):
         logger.warning("Reader edition unavailable. Checked evidence is unchanged.", exc_info=True)
         return []

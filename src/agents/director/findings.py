@@ -353,7 +353,7 @@ def check_stage_findings(
     for ref in held:
         groups.pop(ref, None)
         findings.pop(ref, None)
-    from pace.agents.director.review_queue import run_reviews
+    from pace.runtime.review_queue import run_reviews
 
     refs = dict.fromkeys((*findings, *groups))
     dependencies = {}
@@ -700,7 +700,7 @@ def _check_application_group(
         check_finding_record,
         check_premise_chain,
         digest,
-        load_application_review,
+        bound_application_review,
         read_json,
     )
 
@@ -730,7 +730,7 @@ def _check_application_group(
     pending = []
     repairs = []
     for app in apps:
-        reviewed = load_application_review(root, app)
+        reviewed, _ = bound_application_review(root, app)
         if reviewed is None:
             pending.append(app)
         elif application_review_incomplete(app, reviewed):

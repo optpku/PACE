@@ -30,6 +30,14 @@ def closed_object(
     }
 
 
+def function_tool(name, description, properties, required=None):
+    """Define a function with the same closed arguments across transports."""
+    return {"type": "function", "function": {
+        "name": name, "description": description,
+        "parameters": closed_object(properties, required=required),
+    }}
+
+
 def array_of(
     item_schema: dict[str, Any],
     *,

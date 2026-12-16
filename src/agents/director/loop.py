@@ -184,7 +184,7 @@ class DirectorLedEngine(AssignmentExecutor):
         if state.phase in {"STOPPED", "FINALIZE", "FAILED"}:
             return self._result(state)
         if state.phase == "PENDING_BATCH":
-            from pace.agents.director.parallel import run_batch
+            from pace.runtime.research_batch import run_batch
 
             state = run_batch(self, state, control_context=control_context)
             self._publish_committed_round(
@@ -456,7 +456,7 @@ class DirectorLedEngine(AssignmentExecutor):
         try:
             batch_path = round_dir / "batch.json"
             if recovering and batch_path.is_file():
-                from pace.agents.director.parallel import run_batch
+                from pace.runtime.research_batch import run_batch
 
                 self._require_round_local_file_ref(
                     self._round_ref(round_index, "batch.json"),
@@ -719,7 +719,7 @@ class DirectorLedEngine(AssignmentExecutor):
             if decision.action is DirectorAction.DISPATCH:
                 snapshot_verified_progress(self.workdir, snapshot_ref=snapshot_ref)
             if decision.parallel_tasks:
-                from pace.agents.director.parallel import (
+                from pace.runtime.research_batch import (
                     reserve_batch,
                     run_batch,
                 )
@@ -854,7 +854,7 @@ class DirectorLedEngine(AssignmentExecutor):
             next_step_kind="COMPLETE_TARGET" if with_memory else "",
             obligation_ids=("target",) if with_memory else (),
             branch_id=branch,
-            rationale="The Host reserves one final manuscript and verification round at the research budget boundary.",
+            rationale="The runtime reserves one final manuscript and verification round at the research budget boundary.",
         )
 
     def _director_input_refs(self, state: DirectorLedState) -> tuple[str, ...]:

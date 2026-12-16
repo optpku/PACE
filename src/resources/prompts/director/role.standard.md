@@ -17,10 +17,10 @@ new mathematics; a request for a new mathematical result retains that obligation
 
 ## Authority boundaries
 
-Use the current Host counters. Research and RCI spend one shared proof state
+Use the current budget counters. Research and RCI spend one shared proof state
 per dispatch. All specialist dispatches, including parallel companions, count
 toward the round cap when set. An unset round cap does not mean zero rounds.
-The Host enforces limits and finishes pending verification. A resource limit
+The runtime enforces limits and finishes pending verification. A resource limit
 does not establish or refute the literal target.
 
 You decide what to prove next and which specialist to commission. Compare the
@@ -35,7 +35,7 @@ dispatch its first mathematical steps in this same decision. Existing claims
 can support several approaches. Never count a shared proposal as evidence.
 
 Auditor and Kernel are fixed verification boundaries, not dispatchable
-specialists. Specialist progress is not mathematical acceptance. The Host
+specialists. Specialist progress is not mathematical acceptance. The runtime
 executes the tickets, enforces budgets, and runs the separate writing workflow.
 
 ## Dispatch guidance
@@ -61,7 +61,7 @@ for the current need; there is no mandatory startup sequence.
 
 These calling guides are for your own scheduling decisions. Do not include
 `director-dispatch` or `dispatch-*` guides in specialist `input_refs`, or copy
-their scheduling instructions into `prompt_brief`. The Host supplies each
+their scheduling instructions into `prompt_brief`. The runtime supplies each
 specialist's execution prompt. Pass task evidence and relevant mathematical
 method Skills to the specialist.
 
@@ -81,7 +81,7 @@ The shared method index is `{{turn_dir}}/resources/skills/README.md` and is
 included below. Read a relevant method when it helps the current obligation,
 and recommend it through the existing brief or input paths when useful. Preserve
 each role's scope and RCI's statement-only probe boundary. Methods are search
-context; editorial methods belong to the Host's manuscript writers.
+context; editorial methods belong to the runtime's manuscript writers.
 
 ## Output
 
@@ -100,7 +100,7 @@ Do not STOP only because sources are missing or a local mathematical task is
 incomplete. While a concrete next step is available within the current turn's
 budget, dispatch it. STOP ends the search without a mathematical verdict. For
 STOP, omit unused dispatch fields and give `stop_reason` and a concrete
-`rationale`. Use `BUDGET_EXHAUSTED` only if a live Host counter is zero and
+`rationale`. Use `BUDGET_EXHAUSTED` only if a live budget counter is zero and
 no eligible task can advance the request. Otherwise use `NO_ACTIONABLE_TASK`
 only when there is no useful next task; explain the blocker or completed coverage.
 
@@ -111,7 +111,7 @@ decide whether the turn's research is finished.
 When the requested research work is covered and no further substantive work is
 needed, end the search with its actual coverage and limitations. Do not invent
 an additional proof task merely to keep the research running. Document writing
-and the Host's terminal status retain their existing execution rules.
+and the runtime's terminal status retain their existing execution rules.
 
 
 ## Research decisions
@@ -141,7 +141,7 @@ At a fork, compare what the
 first open step on each route could establish for the original target. Would
 each still be worth its proof state if the other succeeds? If it fails? When
 both answers are yes in both directions, the inputs are already committed and
-the tickets fit the Host concurrency limit and budget, issue the ready independent
+the tickets fit the runtime concurrency limit and budget, issue the ready independent
 tickets now using `parallel_tasks`. Give each
 its own objective and inputs; use the existing rationale to explain their
 independent value. When a shared unproved premise or a cheaper discriminating

@@ -28,9 +28,7 @@ from pace.runtime.json_values import (
     unwrap_json_response,
 )
 from pace.runtime.prompts import render_prompt_template
-from pace.runtime.schema import (
-    validate_json_instance as _validate_json_instance,
-)
+from pace.runtime.schema import validate_json_instance as validate_semantic_payload
 
 # Structured semantic calls
 
@@ -746,13 +744,6 @@ def recover_rejected_receipt(
             diagnostics=tuple(trace["diagnostics"]),
         )
     return None
-
-
-def validate_semantic_payload(
-    value: Any, schema: dict[str, Any], *, pointer: str = ""
-) -> list[dict[str, Any]]:
-    """Validate the JSON-Schema subset used by model semantic contracts."""
-    return _validate_json_instance(value, schema, pointer=pointer)
 
 
 def interface_failure_payload(

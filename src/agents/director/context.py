@@ -19,22 +19,95 @@ from pace.contracts.research.memory import (
     application_is_approved,
     application_review_bindings,
     binding,
+    bound_application_review,
     check_binding,
     check_source_ownership,
     digest,
-    load_application_review,
     public_file,
     read_json,
 )
 from pace.runtime import research_graph
-from pace.runtime.prompts import shared_research, rci_local_handoff_template, scope_aware_dispatch, standard_workflow, standard_research
+from pace.runtime.prompts import (
+    rci_local_handoff_template, research_graph_mode, scope_aware_dispatch,
+    standard_research, standard_workflow,
+)
 
 
-def load_index(root):
-    root = Path(root)
-    path = root / "memory/research_index.json"
-    return (json.loads(path.read_text()) if path.is_file()
-            else {"obligations": {}, "applications": {}, "attempts": []})
+def graph_brief(root, index=None):
+    """Bound the Director's view; full findings stay available through search_memory."""
+    index = research_graph.load_index(root) if index is None else index
+    data = research_graph.inspect(root, focus="*", index=index, limit=6)
+    lines = []
+    methods_only = research_graph_mode(root) == "methods"
+    if methods_only:
+        for key, node in index.get("obligations", {}).items():
+            if node["kind"] == "TARGET_REQUIRED" and key != "target":
+                needs = node.get("premise_groups") or []
+                lines.append(f"{key} ({node['status']}) {node['statement_ref']}{node.get('statement_locator', '')}"
+                             + (f" requires {needs[0]}" if needs else ""))
+    # Parallel siblings count once. A new applicable argument breaks the
+    # sequence. This changes the question we ask, never the dispatch policy.
+    decisions = {}
+    for attempt in reversed(index.get("attempts", [])):
+        if not attempt.get("decision_ref"):
+            continue
+        key = attempt["decision_ref"]
+        if key not in decisions and len(decisions) == 2:
+            break
+        versions = attempt.get("related_versions", {})
+        decisions.setdefault(key, set()).update(
+            k for k in attempt["obligation_ids"] if k in index["obligations"]
+            and versions.get(k, index["obligations"][k]["version"]) == index["obligations"][k]["version"]
+        )
+    if len(decisions) == 2:
+        repeated = set.intersection(*decisions.values())
+        from pace.contracts.research.fact_status import restrictions
+
+        held = restrictions(root)
+        results = {a["result_ref"]: a.get("decision_ref") for a in index["attempts"]}
+        improved = set()
+        previous = set()
+        for app in index["applications"].values():
+            k = app["obligation_id"]
+            if (k not in repeated or app["status"] not in {"APPLICABLE", "REVIEWED_AS_WHOLE"}
+                    or app["obligation_version"] != index["obligations"][k]["version"] or research_graph.evidence_held(app, held)):
+                continue
+            use = (k, app.get("argument", {}).get("sha256") or app["argument_ref"], tuple(app.get("premise_refs", ())))
+            if results.get(app["result_ref"]) in decisions:
+                improved.add(use)
+            else:
+                previous.add(use)
+        checked = research_graph.review_status(index, held)
+        stalled = sorted(k for k in repeated - {use[0] for use in improved - previous}
+                         if index["obligations"][k]["status"] == "OPEN" or checked.get(k) == [])
+        if stalled:
+            lines.append("Two successive decisions revisited " + ", ".join(stalled[:6])
+                         + ". What does the next inference actually require? Compare a weaker claim or "
+                         "another method from the original goal. Continue here if new evidence warrants it.")
+    # Planner briefs already show the attempts with their full route context.
+    for attempt in (data["recent_attempts"][:4] if methods_only else ()):
+        checks = ", ".join(u["claim"] + " " + u["status"] for u in attempt["reviews"])
+        for m in attempt.get("manuscripts", ()):
+            lines.append(f"Original {m['original_ref']} ({m['status']}, standalone reuse "
+                         f"{bool(m.get('reuse_authorized'))}) " + m.get("summary", ""))
+        lines.append(", ".join(attempt["claims"]) + " (" + attempt["outcome"] + ") "
+                     + (attempt["task"] + " | " if attempt.get("task") else "")
+                     + attempt["summary"][:350]
+                     + (" | " + attempt["original_ref"] if attempt.get("original_ref") else "")
+                     + (" | " + checks if checks else ""))
+    for m in data["matches"]:
+        clauses = [f"{n['id']}={n['statement'][:180]}" for n in m["claims"][:6]]
+        inputs = ", ".join(m["premises"])
+        status = ("Objection to " if m["challenge"] else "") + m["about"]
+        lines.append(f"{m['id']} ({m['role']} R{m['round']}) {status} "
+                     + (f"from [{inputs}] " if inputs else "") + m["text"][:350]
+                     + (" | " + " | ".join(clauses) if clauses else "")
+                     + (" | challenged: " + ", ".join(m["challenged"]) if m["challenged"] else "")
+                     + (" | checked uses: " + ", ".join(m["checked_inputs"]) if m["checked_inputs"] else "")
+                     + (" | recheck: " + ", ".join(m["held_inputs"]) if m["held_inputs"] else ""))
+    return ("\nRecent shared mathematics, for exploration only. Check new objections and alternative methods against "
+            "the original target. Inspect the affected scope with search_memory(kind='graph').\n"
+            + "\n".join(lines)) if lines else ""
 
 
 def director_archive_refs(root: Path, *, index=None) -> tuple[str, ...]:
@@ -57,7 +130,7 @@ def director_archive_refs(root: Path, *, index=None) -> tuple[str, ...]:
             )
         )
     if index is None:
-        index = load_index(root)
+        index = research_graph.load_index(root)
     for obligation in index["obligations"].values():
         refs.extend((obligation["statement_ref"], obligation["scope_ref"]))
     for route in index.get("routes", {}).values():
@@ -99,7 +172,7 @@ def director_decision_inputs(
 
     required = list(input_refs)
     focused = standard_workflow(root)
-    index = load_index(root)
+    index = research_graph.load_index(root)
     archives = list(director_archive_refs(root, index=index))
     expand = (
         assembling
@@ -209,9 +282,8 @@ def director_decision_inputs(
         for p in (root / work_ref(root)).glob("*/agent_result.json")
     )
     brief = research_brief(root, focused=focused, expand=expand, recent_refs=input_refs, index=index)
-    methods_only = shared_research(root, methods_only=True)
-    if not methods_only and shared_research(root):
-        brief += research_graph.brief(root, index)
+    graph_mode = research_graph_mode(root)
+    methods_only = graph_mode == "methods"
     if framing_warning:
         brief += "\n" + framing_warning
     if standard and not methods_only and (root / FINDINGS_STATE_REF).is_file():
@@ -251,7 +323,7 @@ def director_decision_inputs(
                                      if row["status"] == "OPEN"}} if standard else {}),
             "route": index.get("current_route", {}),
             **({"routes": {branch: route["ref"] for branch, route in index.get("routes", {}).items()}}
-               if standard else {}),
+               if standard or graph_mode else {}),
         }),
         "has_math_handoff": has_math_handoff,
         "recent_math_refs": list(dict.fromkeys(recent_math_refs)),
@@ -281,7 +353,7 @@ def _validated_snapshot(root: Path, context_ref: str) -> tuple[dict, dict]:
     for row in context["bindings"]:
         check_binding(root, row)
     if "scope" in context:
-        if not shared_research(root, methods_only=True):
+        if research_graph_mode(root) != "methods":
             raise ValueError("claim assignment requires a method graph snapshot")
         frozen = context["scope"]
     else:
@@ -318,9 +390,10 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
         if context["decision_hash"] != digest(decision.to_json()):
             raise ValueError("frozen decision differs from assignment")
         return context
-    if decision.agent_id == "planner" and shared_research(root):
+    graph_mode = research_graph_mode(root)
+    if decision.agent_id == "planner" and graph_mode == "methods":
         raise ValueError("Planner is unavailable in shared research")
-    index = load_index(root)
+    index = research_graph.load_index(root)
     check_binding(root, index["target"])
     ids = list(decision.obligation_ids) or ["target"]
     research_graph.include_claims(root, index, ids)
@@ -342,7 +415,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
     if local_research:
         _pin_finding_versions(root, selected)
     work_sources = set(selected)
-    methods_only = shared_research(root, methods_only=True)
+    methods_only = graph_mode == "methods"
     related = set(ids)
     pending = list(ids)
     while pending:
@@ -406,7 +479,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
                 archives.append(scope_ref)
             if app["status"] == "APPLICABLE":
                 expected = application_review_bindings(app)
-                review = load_application_review(root, app)
+                review, _ = bound_application_review(root, app)
                 if (
                     review is None
                     or not application_is_approved(app, review)
@@ -463,10 +536,10 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
     latest_obstacle = ()
     latest_failed_obstacle = ()
     for attempt in attempts:
+        notes = tuple(ref for ref in (
+            attempt["attempt"]["obstacle_ref"], attempt["attempt"].get("reopen_condition_ref")
+        ) if ref)
         if local_research:
-            notes = tuple(ref for ref in (
-                attempt["attempt"]["obstacle_ref"], attempt["attempt"].get("reopen_condition_ref")
-            ) if ref)
             archives.extend((attempt["change_ref"], *notes))
             if not work_sources.isdisjoint((attempt["change_ref"], attempt["result_ref"])):
                 selected.extend(notes)
@@ -474,29 +547,24 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
         obligation_ids = set(attempt["obligation_ids"])
         same_task = (
             bool(obligation_ids.intersection(ids))
-            or (not methods_only and attempt["branch_id"] == decision.branch_id)
+            or (graph_mode is None and attempt["branch_id"] == decision.branch_id)
         )
-        obstacle = attempt["attempt"]["obstacle_ref"]
-        if focused and decision.agent_id in {"rci", "planner"}:
-            reopen = attempt["attempt"].get("reopen_condition_ref", "")
-            notes = tuple(ref for ref in (obstacle, reopen) if ref)
+        if graph_mode == "planner" or (focused and decision.agent_id in {"rci", "planner"}):
             archives.extend((*notes, attempt["change_ref"]))
-            if decision.agent_id == "planner":
-                continue  # The dispatch's change_refs already select the reason to replan.
+            if focused and decision.agent_id == "planner":
+                continue  # change_refs select the reason to replan in frozen standard turns.
             if decision.research_problem_ref:
-                same_task = (
-                    attempt.get("research_problem_ref") == decision.research_problem_ref
-                )
-            elif not methods_only:
+                same_task = attempt.get("research_problem_ref") == decision.research_problem_ref
+            elif focused and not methods_only:
                 same_task = attempt["branch_id"] == decision.branch_id
-            if same_task:
+            if same_task and notes:
                 latest_obstacle = notes
-                if notes and attempt["attempt"]["outcome"] in {
+                if attempt["attempt"]["outcome"] in {
                     "METHOD_OBSTRUCTION", "NOT_ESTABLISHED", "CONTEXT_GAP"
                 }:
                     latest_failed_obstacle = notes
-        elif obstacle:
-            (selected if same_task else archives).append(obstacle)
+        elif notes:
+            (selected if same_task else archives).extend(notes)
         versions = attempt.get("obligation_versions", {})
         if same_task and any(
             methods_only or versions.get(i) == index["obligations"][i]["version"]
@@ -507,7 +575,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
     if latest_change:
         selected.append(latest_change)
     route = index.get("current_route", {})
-    if standard and decision.agent_id == "planner":
+    if (standard or graph_mode) and decision.agent_id == "planner":
         branch_route = index.get("routes", {}).get(decision.branch_id, {})
         if (decision.next_step_kind in ROUTE_UPDATES and director_context_ref
                 and (root / director_context_ref).is_file()):
@@ -573,7 +641,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
         _, target_progress = research_progress(index, scoped_evidence=scope_aware_dispatch(root))
         if target_progress["last_change_ref"]:
             archives.append(target_progress["last_change_ref"])
-        if standard and (route or len(index["obligations"]) > 1):
+        if route or len(index["obligations"]) > 1:
             # The latest relations file is a delta, possibly empty. Pin the
             # cumulative graph and its statement sources for lookup by node ID.
             archives.append(RESEARCH_INDEX_REF)
@@ -700,7 +768,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs, *, dir
         "schema_version": "research_context/v1",
         "assignment_ref": assignment_ref,
         "decision_hash": digest(decision.to_json()),
-        **({"decision_ref": director_context_ref or assignment_ref} if shared_research(root) else {}),
+        **({"decision_ref": director_context_ref or assignment_ref} if graph_mode else {}),
         **({"strengthening_base": base} if base else {}),
         **({"direct_progress": True}
            if decision.agent_id in {"research", "rci"} and (decision.next_step_kind in {"CONTINUE", "STRENGTHEN", "LOCAL_REVIEW"}
@@ -738,7 +806,7 @@ def validate_research_delivery(
     if not (root / context_ref).is_file():
         return {}  # proof-mode authors have a different fixed chain
     context, frozen = _validated_snapshot(root, context_ref)
-    index = load_index(root)
+    index = research_graph.load_index(root)
     obligations = dict(index["obligations"])
     # Validate against the dispatched versions, even if a parallel task changes the current route.
     obligations.update({row["id"]: row for row in frozen["obligations"]})
@@ -748,10 +816,10 @@ def validate_research_delivery(
         return prepare_outcomes(root, result["deliverable_ref"], index["obligations"], methods_only="scope" in context)
     payload = {}
     if result["agent_id"] == "planner":
-        if shared_research(root):
+        if research_graph_mode(root) == "methods":
             raise ValueError("Planner is unavailable in shared research")
         ref = str(folder / "route_relations.json")
-        route = prepare_route(root, ref, obligations, scoped_versions=standard_research(root))
+        route = prepare_route(root, ref, obligations, read_json(root, ref), scoped_versions=standard_research(root))
         branch = context["branch_id"]
         assigned = set(context["obligation_ids"])
         for i, row in enumerate(route["obligations"]):
@@ -768,12 +836,10 @@ def validate_research_delivery(
             payload["route_change_refs"] = frozen["change_refs"]
     if result["agent_id"] not in {"research", "prover", "rci"}:
         return payload
-    from pace.agents.reporter import restore_reporter_delivery
+    from pace.artifacts.research_delivery import restore_reporter_delivery
 
     result_ref = str(folder / "agent_result.json")
-    handoff = restore_reporter_delivery(root, result_ref)
-    if "scope" not in context and shared_research(root):
-        payload["graph_summary"] = handoff["payload"]["summary"].strip()[:700]
+    restore_reporter_delivery(root, result_ref)
     payload["reporter_ref"] = str(folder / "reporter_result.json")
     if "review_obligation_ids" in frozen:
         payload["review_obligation_ids"] = frozen["review_obligation_ids"]

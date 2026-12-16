@@ -17,7 +17,7 @@ PACE 面向**开放数学猜想**开展研究，也可以为给定命题撰写�
 
 在 `run` 或 `continue` 中省略 `--mode`，PACE 会根据本次问题选择模式。无法确定能否直接证明时，选择 `research`。两种模式都由模型独立审查自然语言论证。`standard` 和 `weak` 是另行设置的[提示词版本](docs/configuration.md#packaged-resource-defaults)。
 
-新建的 `standard` 研究任务由 Director 在[共享研究图谱](docs/user-guide.md#research-memory-and-task-context)上提出方法并分派子问题。不同方法可以共用同一命题。研究者可以在推导过程中交流发现、提出异议。每次正式交稿后，图谱将原稿和报告的进展关联到相应命题。独立核验分别记录原稿证明了什么，以及它在指定前提下能否用于当前推导。`weak` 和旧断点沿用各自原有的规划流程。
+新建的 `standard` 研究任务由 Director 在[共享研究图谱](docs/user-guide.md#research-memory-and-task-context)上提出方法并分派子问题。不同方法可以共用同一命题。研究者可以在推导过程中交流发现、提出异议。每次正式交稿后，图谱将原稿和报告的进展关联到相应命题。独立核验分别记录原稿证明了什么，以及它在指定前提下能否用于当前推导。`weak` 研究模式保留独立的 Planner 维护路线依赖。研究者可在已有命题下分享发现和质疑，Reporter 逐次阅读交稿，核验者详细检查每项应用。两种模式判断研究是否停滞时，都把同一次派发的并行任务合计为一次决策。
 
 Director 可在并发名额空出时补派独立任务。研究者也能在推导过程中[请求局部审查](docs/configuration.md#research-scheduling-and-independent-feedback)。整题仍需独立验证。
 

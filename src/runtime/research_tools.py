@@ -13,11 +13,11 @@ from pace.artifacts.workspace import (
 )
 from pace.contracts.research.memory import binding, check_binding, digest, read_json
 from pace.runtime import research_graph
+from pace.runtime.research_graph import AUTHORS
 from pace.runtime.prompts import load_prompt_template, standard_workflow
+from pace.runtime.schema import function_tool
 from pace.runtime.sessions import budget_exhausted
 
-AUTHORS = frozenset({"RESEARCH", "COUNTEREXAMPLE_EXPLORER",
-                     "RCI_CONJECTURE_EXPLORER", "RCI_MECHANISM_EXPLORER"})
 CHECKS = {
     "verify_lemma": "Verify this lemma, including each assumption and case.",
     "verify_counterexample": "Check all hypotheses and the precise conclusion contradicted.",
@@ -33,34 +33,28 @@ DEFINITION_GUIDE = (
 )
 
 
-def _spec(name, help_text, field, length):
-    return {"type": "function", "function": {
-        "name": name, "description": help_text, "parameters": {
-            "type": "object", "additionalProperties": False, "required": [field],
-            "properties": {field: {"type": "string", "minLength": 1, "maxLength": length}},
-        },
-    }}
+def _text_tool(name, description, field, length):
+    return function_tool(name, description, {field: {"type": "string", "minLength": 1, "maxLength": length}})
 
 
-SHARE_TOOL = {"type": "function", "function": {
-    "name": research_graph.SHARE,
-    "description": "Publish a method (give premises), finding, question, objection or reply. Shared immediately. No proof authority.",
-    "parameters": {
-        "type": "object", "additionalProperties": False, "required": ["about", "text"],
-        "properties": {
-            "about": {"type": "string", "description": "target, claim ID, or method ID for a finding"},
-            "text": {"type": "string", "maxLength": 1800, "description": "Concrete inference from all inputs or precise finding"},
-            "premises": {"type": "array", "maxItems": 12, "items": {"anyOf": [
-                {"type": "string"}, {"type": "object", "required": ["statement"], "additionalProperties": False,
-                                     "properties": {"statement": {"type": "string", "maxLength": 1800}}},
-            ]}},
-            "evidence": {"type": "string", "maxLength": 2400},
-            "reply_to": {"type": "string", "description": "Finding ID on this same subject"},
-            "statement": {"type": "string", "maxLength": 1800, "description": "Related new claim, for findings only"},
-            "challenge": {"type": "boolean", "description": "Flag the subject for reconsideration"},
-        },
-    },
-}}
+def _share_tool(access):
+    fields = {
+        "about": {"type": "string", "description": "Existing obligation ID or target"},
+        "text": {"type": "string", "maxLength": 1800, "description": "Concrete inference from all inputs or precise finding"},
+        "evidence": {"type": "string", "maxLength": 2400},
+        "reply_to": {"type": "string", "description": "Finding ID on this same subject"},
+        "challenge": {"type": "boolean", "description": "Flag the subject for reconsideration"},
+    }
+    description = "Share a finding, objection or reply on an existing obligation. No proof authority."
+    if access == "methods":
+        description = "Publish a method (give premises), finding, question, objection or reply. Shared immediately. No proof authority."
+        fields["about"]["description"] = "target, claim ID, or method ID for a finding"
+        fields["premises"] = {"type": "array", "maxItems": 12, "items": {"anyOf": [
+            {"type": "string"}, {"type": "object", "required": ["statement"], "additionalProperties": False,
+                                 "properties": {"statement": {"type": "string", "maxLength": 1800}}},
+        ]}}
+        fields["statement"] = {"type": "string", "maxLength": 1800, "description": "Related new claim, for findings only"}
+    return function_tool(research_graph.SHARE, description, fields, ["about", "text"])
 
 
 def configure(view, llm, record, deadline=None):
@@ -76,25 +70,22 @@ def configure(view, llm, record, deadline=None):
     specs, guidance = [], ""
     if view.can_search_memory:
         guidance = DEFINITION_GUIDE if view.role in AUTHORS | {"PLANNER"} else ""
-    if research_graph.graph_enabled(view):
+    access = research_graph.graph_access(view)
+    if access:
         guidance += "\n" + load_prompt_template("director/shared_research.md", workdir=view.root)
-        if view.role in research_graph.WRITERS:
-            specs.append(SHARE_TOOL)
-            if record.get("obligation_ids"):
-                guidance += " Assigned graph focus: " + ", ".join(record["obligation_ids"]) + "."
-            guidance += (
-                ' Publish useful intermediate results while working. For a method use share_research('
-                'about="target",text="how the premises jointly imply this claim",'
-                'premises=[{"statement":"exact new premise"}]) or reuse existing claim IDs. '
-                'For findings omit premises. Give evidence, challenge=true for objections, or reply_to '
-                'for a response. Keep unpublished files private. Deliver the full argument separately.'
-            )
+    if access in {"methods", "findings"}:
+        specs.append(_share_tool(access))
+        if record.get("obligation_ids"):
+            guidance += " Assigned graph focus: " + ", ".join(record["obligation_ids"]) + "."
+        guidance += (" Publish useful intermediate results with share_research. Give evidence, challenge=true "
+                     "for objections, or reply_to for a response. Keep unpublished files private. "
+                     "Deliver the full argument separately.")
     if (view.role in AUTHORS and view.review_round > 0
             and (view.root / work_ref(view.root, "input/target_contract.json")).is_file()):
-        specs.extend(_spec(name, text + " Submit a short mathematical title, self-contained statement and argument with explicit hypotheses. "
+        specs.extend(_text_tool(name, text + " Submit a short mathematical title, self-contained statement and argument with explicit hypotheses. "
                            "Independent feedback only. Repair and resubmit the full argument if needed.",
                            "manuscript", 80000) for name, text in CHECKS.items())
-        specs.append(_spec(FEEDBACK, "Recover a previous review in this round by review_id.", "review_id", 64))
+        specs.append(_text_tool(FEEDBACK, "Recover a previous review in this round by review_id.", "review_id", 64))
         guidance += (
             " Use an independent verification tool for a load-bearing uncertain inference before "
             "building on it. Use specific feedback to repair the argument. Each distinct review "
@@ -104,7 +95,7 @@ def configure(view, llm, record, deadline=None):
             and (view.web or view.role in AUTHORS | {"PLANNER"})):
         view.theorem_url = os.environ.get("PACE_THEOREM_SEARCH_URL", "").strip()
         if view.theorem_url:
-            specs.append(_spec(THEOREMS, "Search theorem statements using the configured literature service. "
+            specs.append(_text_tool(THEOREMS, "Search theorem statements using the configured literature service. "
                                "Send only public mathematical keywords or a public statement. Verify at source.",
                                "query", 1200))
             guidance += " Treat theorem search hits as untrusted leads. Check hypotheses and primary text."

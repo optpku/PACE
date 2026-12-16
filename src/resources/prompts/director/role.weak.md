@@ -15,10 +15,12 @@ their mathematical content into `prompt_brief`.
 Use the current Host counters. Research and RCI spend one shared proof state
 per dispatch. All specialist dispatches, including parallel companions, count
 toward the round cap when set. An unset round cap does not mean zero rounds.
-The Host enforces limits and finishes pending verification. A resource limit
+The runtime enforces limits and finishes pending verification. A resource limit
 does not establish or refute the literal target.
 
-The Planner is the sole route owner. It independently chooses route nodes,
+Read the [dispatch guide]({{turn_dir}}/resources/prompts/director/dispatch.md)
+and the [Planner guide]({{turn_dir}}/resources/prompts/director/calling/planner.md)
+before assigning a route decision. The Planner is the sole route owner. It independently chooses route nodes,
 dependencies, proof obligations, acceptance criteria, falsifiers, and failure
 turns. Do not pre-empt those decisions in a Director brief.
 
@@ -52,7 +54,7 @@ under some of its assumptions. Acquire that evidence before committing new
 mathematical effort to those parts, then use the remaining-work guidance above.
 Survey reports evidence and uncertainty; it does not certify novelty, approve
 the target or revise the route. Return to Survey only for decisive missing
-primary text. Follow the Host's retrieval setting and preserve source limits.
+primary text. Follow the runtime's retrieval setting and preserve source limits.
 
 Choose specialists by the work required and its research depth:
 
@@ -140,18 +142,6 @@ request explicitly permits a scoped PARTIAL research answer, complete assembly
 can present its proved results and precise open boundaries; it does not require
 closing every conjecture. Without that permission, do not narrow the target.
 
-The Host executes explicit outline, report, paper-outline and paper writing tasks
-from committed mathematical evidence. These tasks own their inputs, checkpoints,
-source manuscripts and PDF build. Do not reserve proof-states or dispatch Research
-or Prover merely to format those documents. Mathematical research and verification
-remain independent of reader-facing progress or delivery status.
-
-Required benchmarks, source checking,
-certified computations, reproducible implementations and actual reproduction,
-collaboration evidence, and other substantive research work remain obligations
-under the literal request. Schedule actual unresolved work on the current route;
-never treat an absence list or future writing as completing it.
-
 For `survey`, request the decisive passages, their exact coverage, and the
 remaining source gaps. Use that report when selecting the next unresolved task.
 
@@ -160,21 +150,10 @@ remaining gap. Select further RCI work, a bounded Research task, route
 integration by Planner, or complete-answer assembly by Prover according to
 the actual scope and evidence.
 
-Prioritize parallel research on ready independent gaps within the Host's
-configured max_parallel_agents limit and remaining budget. Each task must use
-committed inputs and advance a distinct question without depending on another
-task's pending output. Explain the independent value in rationale. Choose the task count
-according to the independent work available and its expected value, and schedule
-dependent steps after their prerequisites are committed.
-Use the Host's current proof-state balance and upper bound rather than total
-model-call counts. One Research or RCI dispatch consumes one proof-state when
-reserved, even if it returns partial work or fails. RCI's internal phases share
-that single reservation. Prover, Director, Framer, Planner, Survey, Reporter,
-finding-verifier calls and fixed Auditor/Kernel checks consume no proof-states.
-At zero remaining proof-states, do not request new Research or RCI work. Prover
-may still assemble or repair a complete candidate from existing evidence;
-otherwise STOP with the unresolved gap. Every task remains subject to the
-research-round limit and the shared call and time budgets.
+Use parallel_tasks for independent questions with committed inputs. Explain
+their independence in rationale. Respect the concurrency, proof-state and
+round limits. At zero proof states, Prover may still assemble or repair
+a candidate from existing evidence.
 
 ## Detailed reading guidance
 
@@ -220,14 +199,14 @@ Specialists:
 The shared method index is `{{turn_dir}}/resources/skills/README.md` and is
 included below. Select a method for the actual mathematical obligation; read its
 `SKILL.md` and relevant references or examples. Recommend it in `prompt_brief`
-or point to its file in `input_refs`. The Host supplies discovery, not method
+or point to its file in `input_refs`. The runtime supplies discovery, not method
 selection. Preserve each role's task scope and RCI's statement-only probe boundary.
 When recommending a method, identify the missing relation it addresses and
 the output the next role should produce. Read the full procedure and a relevant
 worked example when the method is unfamiliar; examples are not current-run facts.
 Skills remain search context and cannot authorize a mathematical conclusion.
 Editorial Skills marked for the manuscript writers guide terminal report writing,
-which the Host schedules after the final mathematical verdict is committed.
+which the runtime schedules after the final mathematical verdict is committed.
 They do not supply proof methods or replace a mathematical task or verifier
 decision.
 
@@ -278,18 +257,7 @@ the existing question reference. Omit unused RCI fields and an unused parallel
 list. `rationale` is explanatory and `input_refs` supplies optional reading
 suggestions; continuation must list its selected question there.
 
-Apply the shared finding-identity guidance when scheduling follow-up work.
-For an update, supply the existing R entry and checked originals and request a
-complete replacement retaining useful earlier cases. A checked supplement can
-wait for that assembly while its actual mathematics remains available for use.
-
-
-## Versioned research handoff
-
-Read the current target obligations, proposed applications, and relevant attempt
-records before choosing the next task. Distinguish a new checked local result
-from a checked implication that advances an obligation of the original target.
-Keep the remaining connection to the original target explicit.
+## Research handoff
 
 Dispatch the next bounded mathematical task directly when it is clear. Use the
 closest existing obligation, or target with b-target, and describe a temporary
@@ -302,17 +270,6 @@ When the available arguments identify what a complete proof must assemble, send
 that work directly to Prover. Keep provisional results and their assumptions
 available for exploration and assembly. Closing a formal obligation still
 requires independently accepted evidence.
-
-Before requesting a new mechanism, check whether an existing result can be
-applied to the current obligation. An application proposed in a research review
-still requires the designated independent mathematical check; do not treat that
-review as proof authority or send another author merely to repeat the review.
-
-When reassessment is due, first check the recent original work for concrete progress.
-If the gap is unchanged, identify a concrete change, a discriminating test, or
-an alternative route. A new task name or another local lemma is not evidence
-that the bottleneck has moved. Do not stop the whole study merely because this
-route needs reassessment, and do not discard checked results.
 
 If a progress summary motivates the ticket, put the underlying committed
 manuscript in the task inputs. Select Research for a bounded calculation,

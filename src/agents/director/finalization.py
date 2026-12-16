@@ -112,11 +112,11 @@ def finalize_director_led(
         if not can_resolve or chain.get("target_complete"):
             break
     candidate_state, chain, chain_error = selection or (None, {}, "")
-    if candidate_state is not None and _existing_safe_ref(
+    if candidate_state is not None and _safe_workspace_path(
         root, candidate_state.candidate_ref
     ):
         artifact_refs["candidate"] = candidate_state.candidate_ref
-        if _existing_safe_ref(root, candidate_state.last_verification_ref):
+        if _safe_workspace_path(root, candidate_state.last_verification_ref):
             artifact_refs["candidate_verification"] = (
                 candidate_state.last_verification_ref
             )
@@ -188,7 +188,7 @@ def finalize_director_led(
         for value in (problem_error, state_error, target_error, chain_error)
         if str(value or "").strip()
     ]
-    if state_phase == "FAILED" and _existing_safe_ref(root, state.diagnostics_ref):
+    if state_phase == "FAILED" and _safe_workspace_path(root, state.diagnostics_ref):
         failure = json.loads((root / state.diagnostics_ref).read_text(encoding="utf-8"))
         if failure.get("message"):
             diagnostics.append(str(failure["message"]))
@@ -330,9 +330,7 @@ def finalize_director_led(
 
     def resolve_artifact(name: str) -> Path | None:
         ref = str(visible_refs.get(name) or "")
-        if not ref or not _existing_safe_ref(root, ref):
-            return None
-        return _safe_existing_path(root, ref)
+        return _safe_workspace_path(root, ref) if ref else None
 
     profile_file = None
     if profiler is not None and profiler.path is not None:
@@ -349,7 +347,7 @@ def finalize_director_led(
 
 
 def _check_problem_file(ws: RunWorkspace, problem: Problem) -> str:
-    path = _safe_workspace_path(ws.root, work_ref(ws.root, "input/problem.md"))
+    path = _safe_workspace_path(ws.root, work_ref(ws.root, "input/problem.md"), require_file=False)
     if path is None:
         return "canonical problem.md is not a safe workspace file"
     # The pipeline commits the literal problem as UTF-8 with LF line endings
@@ -370,7 +368,7 @@ def _check_problem_file(ws: RunWorkspace, problem: Problem) -> str:
 
 
 def _check_committed_state(ws: RunWorkspace, ref: str, state: DirectorLedState) -> str:
-    path = _safe_existing_path(ws.root, ref)
+    path = _safe_workspace_path(ws.root, ref)
     if path is None:
         return "committed Director-led state is missing or unsafe"
     try:
@@ -405,9 +403,9 @@ def _context_refs(
     ):
         if name == "target_contract" and not target_available:
             continue
-        if _existing_safe_ref(ws.root, ref):
+        if _safe_workspace_path(ws.root, ref):
             refs[name] = ref
-    if _existing_safe_ref(ws.root, state_ref):
+    if _safe_workspace_path(ws.root, state_ref):
         refs["director_state"] = state_ref
     for name, ref in (
         ("director_decision", state.last_directive_ref),
@@ -416,10 +414,10 @@ def _context_refs(
         ("director_verification", state.last_verification_ref),
         ("director_diagnostics", state.diagnostics_ref),
     ):
-        if _existing_safe_ref(ws.root, ref):
+        if _safe_workspace_path(ws.root, ref):
             refs[name] = ref
     completed = [
-        ref for ref in state.completed_result_refs if _existing_safe_ref(ws.root, ref)
+        ref for ref in state.completed_result_refs if _safe_workspace_path(ws.root, ref)
     ]
     if completed:
         refs["director_completed_results"] = completed
@@ -428,7 +426,7 @@ def _context_refs(
         ("memory", "memory/README.md"),
         ("verified_progress", "memory/verified_progress.json"),
     ):
-        if _existing_safe_ref(ws.root, ref):
+        if _safe_workspace_path(ws.root, ref):
             refs[name] = ref
     return refs
 
@@ -539,13 +537,13 @@ def _candidate_states(ws: RunWorkspace, state: DirectorLedState):
     for ref, accepted_ref in sources:
         if ref not in completed:
             continue
-        if Path(ref).name != "agent_result.json" or not _existing_safe_ref(
+        if Path(ref).name != "agent_result.json" or not _safe_workspace_path(
             ws.root, ref
         ):
             continue
         round_dir = Path(ref).parent
         assignment_ref = (round_dir / "assignment/task.json").as_posix()
-        if not _existing_safe_ref(ws.root, assignment_ref):
+        if not _safe_workspace_path(ws.root, assignment_ref):
             continue
         try:
             result = _read_object(ws.root / ref)
@@ -606,16 +604,6 @@ def _default_reason(
     return "director_led_search_exhausted"
 
 
-def _existing_safe_ref(root: Path, ref: str) -> bool:
-    return _safe_existing_path(root, ref) is not None
-
-
-def _safe_existing_path(root: Path, ref: str) -> Path | None:
-    """Resolve one public file without following a symlink out of the run."""
-
-    return _safe_workspace_path(root, ref, require_file=True)
-
-
 def _safe_round_existing_path(
     root: Path,
     ref: str,
@@ -626,7 +614,7 @@ def _safe_round_existing_path(
 
     if isinstance(round_index, bool) or int(round_index or 0) < 1:
         return None
-    resolved = _safe_existing_path(root, ref)
+    resolved = _safe_workspace_path(root, ref)
     if resolved is None:
         return None
     try:
@@ -643,7 +631,7 @@ def _safe_workspace_path(
     root: Path,
     ref: str,
     *,
-    require_file: bool = False,
+    require_file: bool = True,
 ) -> Path | None:
     """Resolve a public reference inside the real run workspace."""
 

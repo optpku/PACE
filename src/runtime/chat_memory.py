@@ -7,6 +7,7 @@ from pathlib import Path
 
 from pace.contracts.research.fact_status import restrictions
 from pace.contracts.research.memory import public_file
+from pace.runtime import research_graph
 from pace.runtime.retrieval import glossary, rank
 
 from pace.artifacts.results import finding_entries
@@ -117,16 +118,12 @@ def _records(view, kind):
         yield from _definitions(view)
     if kind in {"all", "finding"}:
         yield from _facts(view)
-    ref = "memory/research_index.json"
+    ref = research_graph.INDEX
     if kind in {"all", "obligation", "attempt"} and view.readable(ref) and (view.root / ref).is_file():
         index = read_json(view.root, ref)
         if kind != "attempt":
             obligations = index["obligations"]
-            consumers = {}
-            for ident, row in obligations.items():
-                for group in row.get("premise_groups", ()):
-                    for premise in group:
-                        consumers.setdefault(premise, set()).add(ident)
+            consumers = research_graph.premise_consumers(obligations)
             for ident, row in obligations.items():
                 if "parent_ids" not in row:
                     yield {"kind": "obligation", "id": ident, "status": row["status"],
@@ -160,9 +157,7 @@ def _records(view, kind):
 
 def search_memory(view, query="", kind="all", offset=0, **options):
     if kind == "graph":
-        from pace.runtime import research_graph
-
-        if not research_graph.graph_enabled(view) or options.keys() - {"focus", "after"}:
+        if not research_graph.graph_access(view) or options.keys() - {"focus", "after"}:
             raise ValueError("invalid or unavailable research graph query")
         result = research_graph.inspect(view.root, query=query, offset=offset,
                                         focus=options.get("focus", "target"), after=options.get("after", 0))

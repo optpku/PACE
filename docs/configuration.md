@@ -296,7 +296,11 @@ The usual budget, Auditor and Kernel rules still apply. Later whole reviews
 need changed evidence. Existing turns retain their frozen dispatch protocol.
 In new standard research turns Director maps the next dependency on the
 [shared research graph](user-guide.md#research-memory-and-task-context).
-Weak turns and earlier Planner snapshots keep their original planning path.
+In new weak research turns, Planner owns the dependency graph. Authors share
+findings on its existing obligations. Each new snapshot declares either
+`methods` or `planner` as the graph mode. Older Planner turns without graph
+tools retain their saved protocol. The transitional standard snapshot with a
+graph guide but no graph mode requires its original version of PACE.
 
 Both resource variants use the same scheduling mechanism. A parallel group
 of Research and RCI assignments can receive new independent assignments as
@@ -347,7 +351,7 @@ To enable external theorem search, enable web retrieval and set
 the Matlas JSON format. Local HTTP is allowed for localhost testing. Without
 this setting, no theorem query is sent. The tool sends a public query, retrieval
 task and result count to the configured endpoint. Do not send unpublished
-material. Survey, unrestricted Research and any legacy Planner calls can use the tool.
+material. Survey, unrestricted Research and Planner can use the tool.
 Declared-only calls, blind probes and independent reviewers cannot. Check
 source statements and hypotheses before using any hit.
 
@@ -446,20 +450,23 @@ saved compatible-API conversation in the same task, with the same inputs and
 permissions, without replaying completed file-tool calls. Changed inputs or
 outputs invalidate that reuse; successful stages retain their own checkpoints.
 
-Each model call to Reporter counts toward call/time limits. Direct recording
-of an unambiguous standard research handoff uses no model call. It uses the main model configuration with external retrieval disabled.
-A valid author handoff is saved before Reporter starts. Receipt correction is
-bounded and cannot rewrite mathematical files; resuming an interrupted Reporter
-does not spend another proof state or repeat the author. Long reports and papers
-remain explicit writing tasks.
-A direct handoff saves a Host-produced receipt and uses the same recovery
-and progress projections. A positive `STRENGTHEN` handoff queues independent
-review of the addendum and its bridge to the bound original.
-On new standard research turns the work order identifies claims and any
-unambiguous original. The Reporter gives the outcome,
-summary, and any proposed applications. A manuscript nomination names the
-decision that requires independent review now. The Host expands the receipt
-into the usual versioned `research_delta.json` for memory and recovery.
+Host checks run locally without model access. The runtime budgets Reporter
+calls like other agent calls. Reporter uses the main model with external
+retrieval disabled. In new standard research turns, a structured author
+assessment for one unambiguous original needs no Reporter inference.
+Reporter reads unannotated originals and interprets joint evidence. If only
+delivery is established, the graph records delivery without proof credit.
+In weak research, Reporter always reads the handoff and its full task context.
+Both variants use the same mathematical receipt for new research turns.
+The runtime supplies assignment IDs and numbers proposed applications.
+
+The author handoff is saved before Reporter starts. A bounded correction can
+repair the receipt without rewriting mathematics. Resuming a pending Reporter
+step preserves the original and its proof-state charge. A positive
+`STRENGTHEN` handoff queues review of the addendum and its bridge to the
+checked original. Only independent checks grant reuse. The runtime saves
+`research_delta.json` with the assigned claims and references for recovery.
+Long reports and papers remain explicit writing tasks.
 Reporter reference fields select exact paths from the frozen handoff manifest.
 All invalid references are returned together. Reference correction reads only
 the saved receipt and manifest, preserves the reported mathematics and outcome,

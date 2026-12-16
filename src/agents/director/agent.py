@@ -1,6 +1,6 @@
 """Global Research Director semantic boundary.
 
-The Host supplies the prompt and suggested input paths.  This role
+The runtime supplies the prompt and suggested input paths.  This role
 only obtains and structurally validates one scheduling response; it does not
 compose specialist prompts, execute specialists, or decide mathematical
 correctness.
@@ -36,7 +36,10 @@ from pace.runtime.prompts import (
     load_prompt_template,
     prompt_root,
     render_prompt_template,
+    research_graph_mode,
+    scope_aware_dispatch,
     skill_index_ref,
+    standard_research,
 )
 from pace.runtime.semantic import (
     SemanticCallResult,
@@ -48,24 +51,6 @@ from pace.runtime.semantic import (
 
 GLOBAL_DIRECTOR_ROLE = "global_research_director"
 GLOBAL_DIRECTOR_PROMPT_REF = "director/role.md"
-PARALLEL_SCHEDULING_GUIDANCE = """Review the unfinished clauses of the current request and the latest verified
-objections before choosing the next local step. Decide autonomously which
-questions can usefully proceed in parallel from committed inputs and choose
-the batch size within the Host concurrency limit and remaining budget. Use
-parallel_tasks for independent work with distinct objectives and inputs.
-Different cases or estimates under the same target ID can be separate tasks.
-Schedule a dependent application after its prerequisites have been established.
-Every result retains its hypotheses and receives independent verification."""
-
-LEGACY_PARALLEL_GUIDANCE = """At most one independent companion task may be added. Both tasks must use only
-committed inputs and must not depend on each other's pending output. Explain
-their independence in `rationale`; otherwise leave `parallel_tasks` empty."""
-PARALLEL_DISPATCH_GUIDANCE = """Prioritize parallel research on ready independent gaps within the Host's
-configured max_parallel_agents limit and remaining budget. Each task must use
-committed inputs and advance a distinct question without depending on another
-task's pending output. Explain the independent value in rationale. Choose the task count
-according to the independent work available and its expected value, and schedule
-dependent steps after their prerequisites are committed."""
 
 
 def build_global_director_prompt(
@@ -90,7 +75,7 @@ def build_global_director_prompt(
     specialist_text = load_prompt_template("director/catalog.md", workdir=workdir)
     context = str(control_context or "").strip()
     context_text = context if context else "No additional control context was supplied."
-    prompt = render_role_task(
+    return render_role_task(
         GLOBAL_DIRECTOR_PROMPT_REF,
         workdir=workdir,
         input_refs=reading_text,
@@ -99,7 +84,6 @@ def build_global_director_prompt(
         control_context=context_text,
         specialist_catalog=specialist_text,
     )
-    return prompt
 
 
 def run_global_director(
@@ -123,7 +107,7 @@ def run_global_director(
 ) -> SemanticCallResult:
     """Run one Global Director call and return the shared semantic result.
 
-    Supplying ``prompt`` is useful when a Host has already assembled additional
+    Supplying ``prompt`` is useful when the runtime has already assembled additional
     run-local context. If it is omitted, the packaged static prompt is rendered
     from suggested reading paths. No Prompt Composer
     call is made here.
@@ -133,10 +117,9 @@ def run_global_director(
         from pace.agents.director.context import director_decision_inputs
 
         decision_inputs = director_decision_inputs(Path(workdir), input_refs)
-    from pace.runtime.prompts import scope_aware_dispatch, shared_research, standard_research
-
-    collaborative = shared_research(workdir)
-    rolling = refill and collaborative
+    graph_mode = research_graph_mode(workdir)
+    methods_only = graph_mode == "methods"
+    rolling = refill and bool(graph_mode)
     memory_enabled = decision_inputs["memory_enabled"]
     index_ref = skill_index_ref(workdir)
     refs = _unique_strings(
@@ -192,7 +175,6 @@ def run_global_director(
         "Choose the task count according to the expected progress and available independent work. "
         "Schedule dependent steps after their prerequisites are committed.\n"
     )
-    final_prompt = final_prompt.replace(LEGACY_PARALLEL_GUIDANCE, PARALLEL_DISPATCH_GUIDANCE)
     survey_remaining = decision_inputs["survey_remaining"]
     if decision_inputs["latest_survey"]:
         final_prompt += render_prompt_template(
@@ -218,16 +200,8 @@ def run_global_director(
         "director/budget.md", workdir=workdir, proof_states=proof_states, rounds=rounds
     )
 
-    final_prompt = final_prompt.replace(
-        "While an actionable gap and budget remain, DISPATCH one bounded task.",
-        "While actionable gaps and budget remain, dispatch the ready independent tasks within the Host limit.",
-    )
-    if max_parallel_agents > 1:
-        final_prompt += PARALLEL_SCHEDULING_GUIDANCE
-
     standard = standard_research(workdir)
     scoped = memory_enabled and scope_aware_dispatch(workdir)
-    methods_only = "claim_ids" in decision_inputs
     open_nodes = decision_inputs.get("open_obligations", {})
     obligation_branches = decision_inputs.get("obligation_branches", {
         **open_nodes, **decision_inputs.get("other_obligation_branches", {}),
@@ -251,8 +225,7 @@ def run_global_director(
     direct_proof = (not rolling and scoped and not review_ref and not at_limit
                     and (prompt_root(workdir) / "director/direct_proof.md").is_file())
     schema = director_decision_schema(
-        max_parallel_agents=max_parallel_agents, direct_proof=direct_proof, shared_graph=collaborative, refill=rolling,
-        legacy_branches=not methods_only,
+        max_parallel_agents=max_parallel_agents, direct_proof=direct_proof, methods_only=methods_only, refill=rolling,
         survey_calls_remaining=survey_remaining, memory_enabled=memory_enabled, standard=standard, scope_aware=scoped,
     )
     if direct_proof:
@@ -300,7 +273,7 @@ def run_global_director(
         # The previous candidate and its audit document the existing judgment.
         return any(ref not in old_inputs and not Path(ref).is_relative_to(owner) for ref in evidence)
 
-    branch_routes = None if collaborative else decision_inputs.get("routes")
+    branch_routes = None if methods_only else decision_inputs.get("routes")
     if branch_routes is not None:
         final_prompt += "\nPlanner routes by branch: " + json.dumps(branch_routes, ensure_ascii=False) + "\n"
 
@@ -450,7 +423,7 @@ def run_global_director(
                     if task.agent_id == "planner":
                         existing_route = has_route(task.branch_id)
                         updating_route = task.next_step_kind in ROUTE_UPDATES
-                        if existing_route != updating_route and (standard or existing_route):
+                        if existing_route != updating_route and (branch_routes is not None or existing_route):
                             issues.append(DirectorProtocolError(
                                 "This branch has a committed route. Select a route update and cite concrete change_refs."
                                 if existing_route else "This branch has no committed route to revise. Use INITIAL_PLAN.",
@@ -533,10 +506,6 @@ def run_global_director(
             ids = task.get("obligation_ids", [])
             branch = task.get("branch_id")
             owners = obligation_branches if scoped else open_nodes
-            if collaborative and ids:
-                from pace.runtime.research_graph import new_claims
-                fresh = new_claims(workdir, ids, decision_inputs["obligation_versions"])
-                owners = {**owners, **{k: v["branch_id"] for k, v in fresh.items()}}
             if not branch and all(i in owners for i in ids):
                 branches = {owners[i] for i in ids} if ids else set(open_nodes.values())
                 if len(branches) == 1:
@@ -847,10 +816,4 @@ def build_instructions(*, workdir: Path, resources: Path) -> str:
     )
     from pace.runtime.prompts import standard_workflow
 
-    body = body.replace(LEGACY_PARALLEL_GUIDANCE, PARALLEL_DISPATCH_GUIDANCE)
-    body = body.replace(
-        "While an actionable gap and budget remain, DISPATCH one bounded task.",
-        "While actionable gaps and budget remain, dispatch the ready independent tasks within the Host limit.",
-    )
-    body += PARALLEL_SCHEDULING_GUIDANCE
     return append_skill_catalog(body, workdir=workdir, on_demand=standard_workflow(workdir))

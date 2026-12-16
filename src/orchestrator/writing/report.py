@@ -171,7 +171,7 @@ class ResearchReportOutliner:
                 resource_root=self.workdir / resources / "prompts",
                 workdir=self.workdir,
                 assembly=PromptAssembly(
-                    stage="HOST_RESEARCH_REPORT_OUTLINE",
+                    stage="RESEARCH_REPORT_OUTLINE",
                     role="RESEARCH_REPORT_OUTLINE",
                     mode="",
                     target_contract_id="",
@@ -362,7 +362,7 @@ class ResearchReportWriter:
                 resource_root=self.workdir / resources / "prompts",
                 workdir=self.workdir,
                 assembly=PromptAssembly(
-                    stage="HOST_RESEARCH_REPORT_WRITING",
+                    stage="RESEARCH_REPORT_WRITER",
                     role="RESEARCH_REPORT_WRITER",
                     mode="",
                     target_contract_id="",

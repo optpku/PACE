@@ -8,12 +8,15 @@ from pathlib import Path
 from typing import Any
 
 from pace.agents.director.context import task_context
+from pace.artifacts.research_delivery import (
+    project_reporter_delivery, restore_reporter_delivery, save_reporter_delivery,
+)
 from pace.artifacts.workspace import (
     _write_json_atomic,
-    _write_text_atomic,
     is_rci_critic_material,
     work_ref,
 )
+from pace.contracts.host import candidate_review
 from pace.contracts.research.memory import (
     OUTCOMES,
     application_source_error,
@@ -25,7 +28,10 @@ from pace.contracts.research.memory import (
 )
 from pace.contracts.research.progress import author_progress
 from pace.runtime.json_values import as_dict
-from pace.runtime.prompts import standard_workflow, render_prompt_template, standard_research
+from pace.runtime.prompts import (
+    render_prompt_template, reporter_reads_originals, research_graph_mode,
+    standard_research, standard_workflow,
+)
 from pace.runtime.schema import closed_object
 from pace.runtime.semantic import (
     SemanticCallSpec,
@@ -143,7 +149,7 @@ def reporter_schema(request=None):
     schema = closed_object({"summary": text, "delta": delta, "finding_refs": findings})
     # Nomination is optional when this handoff has no standalone result.
     schema["required"].remove("finding_refs")
-    if request and request.get("schema_version") == "research_reporter_request/v3":
+    if compact:
         for key in ("schema_version", "branch_id", "obligation_ids"):
             del delta["properties"][key]
             delta["required"].remove(key)
@@ -162,6 +168,7 @@ def reporter_schema(request=None):
         application["required"].remove("id")
         if request.get("author_submitted"):
             findings["maxItems"] = 0
+        if request.get("author_submitted") or request.get("interpret_originals"):
             attempt["properties"]["outcome"]["enum"].append("MANUSCRIPT_DELIVERED")
     return schema
 
@@ -385,48 +392,6 @@ def _receipt_diagnostics(payload, schema, obligation_ids):
     return errors
 
 
-def restore_reporter_delivery(root: Path, result_ref: str) -> dict:
-    """The accepted receipt owns projections, including a crash between their writes."""
-    folder = Path(result_ref).parent
-    saved = read_json(root, str(folder / "reporter_result.json"))
-    if (
-        saved["schema_version"] != "research_reporter/v1"
-        or saved["result_ref"] != result_ref
-    ):
-        raise ValueError("Reporter receipt belongs to a different handoff")
-    if saved["receipt_id"] != digest(
-        {k: v for k, v in saved.items() if k != "receipt_id"}
-    ):
-        raise ValueError("Reporter receipt changed after acceptance")
-    for row in {(r["ref"], r["sha256"]): r for r in saved["bindings"]}.values():
-        check_binding(root, row)
-    _project_reporter_delivery(root, folder, saved)
-    return saved
-
-
-def _project_reporter_delivery(root: Path, folder: Path, saved: dict) -> None:
-    summary = saved["payload"]["summary"].strip()
-    delta = saved["payload"]["delta"]
-    if saved.get("producer") == "host" and "branch_id" not in delta:
-        original = delta["change_ref"]
-        summary += f"\n\nOriginal: [{Path(original).name}]({os.path.relpath(original, folder)})."
-    projections = {
-        "research_delta.json": json.dumps(
-            saved["payload"]["delta"], ensure_ascii=False, indent=2
-        )
-        + "\n",
-        "progress.md": "# Research progress\n\n" + summary + "\n",
-    }
-    for name, content in projections.items():
-        path = root / folder / name
-        if path.is_symlink():
-            raise ValueError(f"unsafe Reporter projection: {path.relative_to(root)}")
-        if not path.is_file() or path.read_bytes() != content.replace(
-            "\n", os.linesep
-        ).encode("utf-8"):
-            _write_text_atomic(path, content)
-
-
 def _submitted_originals(result, folder):
     """Eligible mathematical manuscripts for both commissioned and Reporter-selected uses."""
     main = result["deliverable_ref"]
@@ -468,15 +433,11 @@ def _candidate_progress(root, result_ref, context, route, original, applications
     """Record the bound verdict, or send a separate eligible use to Reporter."""
     folder = Path(result_ref).parent
     envelope_ref = str(folder / "verification/verification.json")
-    if not (root / envelope_ref).is_file():
-        raise ValueError("Whole-candidate review must finish before its progress handoff")
-    envelope = read_json(root, envelope_ref)
-    if envelope["specialist_result_ref"] != result_ref:
-        raise ValueError("Whole-candidate verdict belongs to another handoff")
+    verification = candidate_review(root, result_ref)
     from pace.contracts.proof.binding import resolve_verification
 
     verified = resolve_verification(
-        root, envelope["verification"], candidate_ref=original,
+        root, verification, candidate_ref=original,
         target_contract_id=read_json(root, work_ref(root, "input/target_contract.json"))["contract_id"],
     )
     requested = [row["obligation_id"] for row in route["review_uses"]] if route.get("review_uses") else route["review_obligation_ids"]
@@ -492,15 +453,21 @@ def _candidate_progress(root, result_ref, context, route, original, applications
     summary += " [Independent review](verification/verification_report.json)."
     return _save_direct_progress(root, result_ref, context, original,
         "LOCAL_RESULT" if passed else "NOT_ESTABLISHED", summary, [], [envelope_ref,
-        envelope["verification"]["verification_ref"], envelope["verification"]["verification_binding_ref"]],
-        applications=applications if passed else ())
+        verification["verification_ref"], verification["verification_binding_ref"]],
+        applications=applications if passed else (), producer="review")
 
 
-def _direct_progress(root, result_ref, result, context, route, applications, unresolved):
+def _direct_progress(root, result_ref, result, context, route, applications, unresolved, *, interpret=False):
     """Record one unambiguous author handoff through the usual memory receipt."""
     folder = Path(result_ref).parent
     original = result["deliverable_ref"]
-    progress_by_ref = result.get("progress_by_ref", {})
+
+    def supplied_progress(ref):
+        progress = author_progress(result.get("progress_by_ref", {}).get(ref))
+        if progress and progress.get("reopen_condition"):
+            progress["summary"] += "\n\nReopen when " + progress["reopen_condition"]
+        return progress
+
     handoff_note = ""
     sources = []
     if result["agent_id"] == "prover":
@@ -512,6 +479,7 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
             root, result_ref, context, original, "MANUSCRIPT_DELIVERED",
             "The initial exploration reached its time allowance. The Director can resume from any saved "
             "research note with a concrete next step. Mathematical review is still open.", [], result["published_refs"],
+            producer="runtime",
         )
     if unresolved:
         return None
@@ -530,22 +498,28 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
                 purpose in {"APPLY_EXISTING", "REASSESS"} or any(o != "target" for o in eligible)
             ):
                 return None
-        # Submission nominates the original for review. Only the author can
-        # supply an outcome here. A commissioned use is recorded separately.
-        progress = author_progress(progress_by_ref.get(refs[0])) if len(refs) == 1 else None
+        # Nomination survives interpretation, including an inconclusive report.
+        progress = supplied_progress(refs[0]) if len(refs) == 1 else None
+        if interpret and not progress:
+            return None
         return _save_direct_progress(
             root, result_ref, context, refs[-1],
             progress["outcome"] if progress else "MANUSCRIPT_DELIVERED",
             progress["summary"] if progress else "RCI submitted the original material for independent review.",
-            refs, refs, applications=applications,
+            refs, refs, applications=applications, reopen=not interpret or bool(progress and progress.get("reopen_condition")),
         )
     if applications:
         if result["agent_id"] != "research":
             original = applications[0]["argument_ref"]
-        progress = author_progress(progress_by_ref.get(original)) if "scope" in context else None
-        return _save_direct_progress(root, result_ref, context, original, "APPLICATION_PROPOSED",
+        progress = supplied_progress(original) if "scope" in context else None
+        if interpret and (not progress or len(_submitted_originals(result, folder)) > 1):
+            return None
+        return _save_direct_progress(
+            root, result_ref, context, original, progress["outcome"] if progress else "APPLICATION_PROPOSED",
             progress["summary"] if progress else "The assigned use is queued for independent review.",
-            [original] if context.get("strengthening_base") else [], sources, applications=applications)
+            [original] if context.get("strengthening_base") else [], sources, applications=applications,
+            reopen=bool(progress and progress.get("reopen_condition")),
+        )
     single_research = result["agent_id"] == "research" and (
         context.get("direct_progress") or not route["review_obligation_ids"]
     )
@@ -571,12 +545,12 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
         Path(r).parent == folder / "findings" for r in result.get("published_refs", ())
     ):
         return None
-    # Retain an explicit result or obstruction when supplied. An ordinary
-    # single manuscript otherwise carries only a neutral delivery record.
-    progress = author_progress(progress_by_ref.get(original))
+    progress = supplied_progress(original)
     if progress:
         outcome, summary = progress["outcome"], progress["summary"]
-    else:
+    elif interpret:
+        return None
+    else:  # Frozen v5 assignment
         outcome = "MANUSCRIPT_DELIVERED"
         summary = "The author delivered the assigned manuscript without a separate progress claim."
     nominations = []
@@ -584,19 +558,21 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
         nominations.append(original)
     if handoff_note:
         summary += "\n\nRCI next step: " + handoff_note
-    return _save_direct_progress(root, result_ref, context, original, outcome, summary, nominations, sources)
+    return _save_direct_progress(root, result_ref, context, original, outcome, summary, nominations, sources,
+                                 reopen=not interpret or bool(progress and progress.get("reopen_condition")))
 
 
-def _save_direct_progress(root, result_ref, context, original, outcome, summary, nominations, sources, *, applications=()):
+def _save_direct_progress(root, result_ref, context, original, outcome, summary, nominations, sources, *,
+                          applications=(), producer="author", reopen=False):
     folder = Path(result_ref).parent
+    obstacle = original if outcome == "METHOD_OBSTRUCTION" else ""
     if applications:
         outcome = "APPLICATION_PROPOSED"
         sources = [*sources, *(r for app in applications for r in (app["argument_ref"], *app["premise_refs"]))]
-    obstacle = original if outcome == "METHOD_OBSTRUCTION" else ""
     delta = {
         "schema_version": "research_delta/v1", "obligation_ids": context["obligation_ids"],
         **({"branch_id": context["branch_id"]} if "branch_id" in context else {}), "change_ref": original, "applications": list(applications),
-        "attempt": {"outcome": outcome, "obstacle_ref": obstacle, "reopen_condition_ref": obstacle},
+        "attempt": {"outcome": outcome, "obstacle_ref": obstacle, "reopen_condition_ref": obstacle if reopen else ""},
     }
     if "branch_id" in delta:
         summary += f"\n\nOriginal: [{Path(original).name}]({os.path.relpath(original, folder)})."
@@ -605,12 +581,11 @@ def _save_direct_progress(root, result_ref, context, original, outcome, summary,
         frozen = context.get("scope") or read_json(root, context["route_context"]["ref"])
         prepare_delta_payload(root, delta, {row["id"]: row for row in frozen["obligations"]},
                               local_result_ref=result_ref)
-    saved = {"schema_version": "research_reporter/v1", "producer": "host",
+    saved = {"schema_version": "research_reporter/v1", "producer": producer,
              "authority": "SEARCH_CONTEXT_ONLY", "result_ref": result_ref, "payload": payload,
              "bindings": [binding(root, r) for r in dict.fromkeys((result_ref, str(folder / "assignment/context.json"), *sources, original))]}
-    saved["receipt_id"] = digest(saved)
-    _write_json_atomic(root / folder / "reporter_result.json", saved)
-    _project_reporter_delivery(root, folder, saved)
+    save_reporter_delivery(root, saved)
+    project_reporter_delivery(root, folder, saved)
     return saved
 
 
@@ -634,17 +609,21 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
         )
     request_ref = str(folder / "reporter_request.json")
     compact = standard_research(root)
-    version = "research_reporter_request/v3" if compact else "research_reporter_request/v1"
+    structured = compact or research_graph_mode(root) == "planner"
+    version = "research_reporter_request/v3" if structured else "research_reporter_request/v1"
     route = context.get("scope") or read_json(root, context["route_context"]["ref"])
     # Older frozen work orders did not commission scoped standard reviews.
     # Preserve their inputs; no absent review field can authorize a new use.
     route = {**route, "review_obligation_ids": route.get("review_obligation_ids", [])}
     if not (root / request_ref).is_file():
         submitted, applications, unresolved = [], [], []
-        if compact:
+        interpret = compact and "scope" in context and reporter_reads_originals(root) and result["agent_id"] != "prover"
+        if structured:
             submitted = _submitted_originals(result, folder)
+        if compact:
             applications, unresolved = _bound_uses(context, route, result, submitted)
-            direct = _direct_progress(root, result_ref, result, context, route, applications, unresolved)
+            direct = _direct_progress(root, result_ref, result, context, route, applications, unresolved,
+                                      interpret=interpret)
             if direct is not None:
                 return direct
         # Read this handoff and its direct dependencies, not the complete historical archive.
@@ -743,9 +722,24 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
             )
         )
         handoff = {}
+        if structured and not compact:
+            # Weak keeps full task inputs and all assigned uses eligible for detailed review.
+            handoff["review_obligation_ids"] = context["obligation_ids"]
+            handoff["interpret_originals"] = True
+            if len(originals) == 1 or result["agent_id"] == "prover":
+                handoff["default_change_ref"] = result["deliverable_ref"]
         if compact:
+            if interpret:
+                handoff["interpret_originals"] = True
+                if len(submitted) == 1:
+                    handoff["default_change_ref"] = submitted[0]
+                elif not submitted and result["agent_id"] == "rci" and len(changes) == 1:
+                    handoff["default_change_ref"] = changes[0]
             if unresolved:
                 handoff["unresolved_uses"] = unresolved
+            if unresolved or applications:
+                # An already bound use is immutable. The Reporter can only supply
+                # missing matches, even when it is also reading an unannotated draft.
                 route["review_obligation_ids"] = list(dict.fromkeys(row["obligation_id"] for row in unresolved))
                 if applications:
                     handoff["bound_applications"] = applications
@@ -753,7 +747,7 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
                 handoff["author_submitted"] = True
             if result["agent_id"] == "prover":
                 route["review_obligation_ids"] = [o for o in route["review_obligation_ids"] if o != "target"]
-                envelope = read_json(root, str(folder / "verification/verification.json"))["verification"]
+                envelope = candidate_review(root, result_ref)
                 refs.append(envelope["verification_ref"])
                 verdict = read_json(root, envelope["verification_binding_ref"])
                 archives.extend((verdict["auditor_ref"], verdict["kernel_ref"]))
@@ -782,7 +776,7 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
                 "obligation_ids": context["obligation_ids"],
                 **({"branch_id": context["branch_id"]} if "branch_id" in context else {}),
                 "original_refs": originals,
-                **({"manuscript_refs": [r for r in submitted if r in originals]} if compact else
+                **({"manuscript_refs": [r for r in submitted if r in originals]} if structured else
                    {"manuscript_refs": [r for r in result.get("manuscript_refs", ()) if r in originals]}
                    if "manuscript_refs" in result or result["agent_id"] == "rci" else {}),
                 "required_refs": refs,
@@ -899,8 +893,8 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
         payload = _committed_payload(payload, request)
         delta = payload["delta"]
         if (
-            request.get("focused")
-            and delta["attempt"]["outcome"] in {"NOT_ESTABLISHED", "CONTEXT_GAP"}
+            structured
+            and delta["attempt"]["outcome"] in {"NOT_ESTABLISHED", "CONTEXT_GAP", "MANUSCRIPT_DELIVERED"}
             and not delta["applications"]
             and not request.get("author_submitted")
             and delta["change_ref"] in payload.get("finding_refs", ())
@@ -915,19 +909,19 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
             }
         saved = {
             "schema_version": "research_reporter/v1",
+            "producer": "reporter",
             "result_ref": result_ref,
             "authority": "SEARCH_CONTEXT_ONLY",
             "payload": payload,
             "bindings": [binding(root, request_ref), *frozen_bindings.values()],
         }
-        saved["receipt_id"] = digest(saved)
-        _write_json_atomic(root / receipt_ref, saved)
+        save_reporter_delivery(root, saved)
         accepted = saved
 
     def project_accepted():
         if accepted is None:
             raise ValueError("cannot project Reporter progress without an accepted receipt")
-        _project_reporter_delivery(root, folder, accepted)
+        project_reporter_delivery(root, folder, accepted)
         return accepted
 
     prompt = build_prompt(workdir=root, request_ref=request_ref, request=request)
@@ -1068,7 +1062,7 @@ def build_instructions(
         role="RESEARCH_REPORTER",
         resources=resources,
         refs=(
-            "reporter/decision_role.md" if mode == "research" and standard_workflow(workdir)
+            "reporter/decision_role.md" if mode == "research" and (resources / "reporter/decision_role.md").is_file()
             else "reporter/role.md",
             "shared/findings_identity.md",
         ),
@@ -1083,6 +1077,12 @@ def build_prompt(*, workdir: Path, request_ref: str, request: dict) -> str:
             required_refs="\n".join(f"- `{ref}`" for ref in request["required_refs"]),
             request_ref=request_ref,
         )
+        if request.get("interpret_originals"):
+            prompt += "\nAssigned claims: " + ", ".join(request["obligation_ids"])
+            if request.get("default_change_ref"):
+                prompt += "\nOriginal for this attempt: " + request["default_change_ref"]
+            if request.get("bound_applications"):
+                prompt += "\nAlready assigned uses are preserved automatically. Do not propose them again."
         if request.get("unresolved_uses"):
             prompt += "\nMatch each requested use to its original. Keep specified premises and identify any omitted premises: " + json.dumps(request["unresolved_uses"], ensure_ascii=False)
         return prompt

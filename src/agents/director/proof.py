@@ -122,7 +122,7 @@ def run_proof(pipeline, ws):
         else:
             result = json.loads(ws.path(result_ref).read_text())
             receipt = build_default_verifier(
-                llm=pipeline._llm(), workdir=ws.root, target_contract_id=target_id
+                llm=pipeline.models.core, workdir=ws.root, target_contract_id=target_id
             )(
                 context={
                     "target_contract_id": target_id,
@@ -162,34 +162,32 @@ def run_proof(pipeline, ws):
 def _run_task(pipeline, ws, state, agent, output, index, brief, target_id):
     task_id = "survey" if agent == "survey" else f"round-{index:04d}"
     result_ref = str(Path(output).parent / "agent_result.json")
+
+    def commit(result):
+        """Fresh and resumed author deliveries use the same commit order."""
+        if not ws.path(output).is_file():
+            raise ValueError(f"committed {agent} deliverable is missing: {output}")
+        if agent == "survey":
+            _complete_survey_sources(ws, output, result_ref, result)
+        else:
+            from pace.agents.reporter import run_research_reporter
+
+            run_research_reporter(llm=pipeline.models.core, workdir=ws.root, result_ref=result_ref)
+        state["completed_refs"] = list(
+            dict.fromkeys(
+                (*state["completed_refs"], output, *result.get("published_refs", ()))
+            )
+        )
+        ws.write_json(ws.work_ref("state/proof_state.json"), state)
+        pipeline.commit_memory(workdir=ws.root, result_refs=(result_ref,))
+        publish_progress(
+            ws.root, task_id=task_id, stage=agent, status="completed", round_index=index
+        )
+
     if ws.path(result_ref).is_file():
         result = json.loads(ws.path(result_ref).read_text())
         if result.get("status") == "SUCCEEDED":
-            if not ws.path(output).is_file():
-                raise ValueError(f"committed {agent} deliverable is missing: {output}")
-            if agent == "survey":
-                _complete_survey_sources(ws, output, result_ref, result)
-            else:
-                _report_progress(pipeline, ws, result_ref)
-            state["completed_refs"] = list(
-                dict.fromkeys(
-                    (
-                        *state["completed_refs"],
-                        output,
-                        *result.get("published_refs", ()),
-                    )
-                )
-            )
-            ws.write_json(ws.work_ref("state/proof_state.json"), state)
-            pipeline.commit_memory(workdir=ws.root, result_refs=(result_ref,))
-            publish_progress(
-                ws.root,
-                task_id=task_id,
-                stage=agent,
-                status="completed",
-                round_index=index,
-            )
-            return
+            return commit(result)
     directory = ws.path(output).parent
     directory.mkdir(parents=True, exist_ok=True)
     # Incomplete files are useful drafts, never committed candidates.
@@ -303,7 +301,7 @@ def _run_task(pipeline, ws, state, agent, output, index, brief, target_id):
 
     result = run_specialist(
         agent_id=agent,
-        llm=pipeline._survey_llm() if agent == "survey" else pipeline._llm(),
+        llm=pipeline.models.survey if agent == "survey" else pipeline.models.core,
         workdir=ws.root,
         prompt=prompt,
         input_refs=refs,
@@ -319,26 +317,7 @@ def _run_task(pipeline, ws, state, agent, output, index, brief, target_id):
         raise RuntimeError(
             f"{agent} interrupted: {result.get('reason_code')}; resume this phase"
         )
-    if agent == "survey":
-        _complete_survey_sources(ws, output, result_ref, result)
-    else:
-        _report_progress(pipeline, ws, result_ref)
-    state["completed_refs"] = list(
-        dict.fromkeys(
-            (*state["completed_refs"], output, *result.get("published_refs", ()))
-        )
-    )
-    ws.write_json(ws.work_ref("state/proof_state.json"), state)
-    pipeline.commit_memory(workdir=ws.root, result_refs=(result_ref,))
-    publish_progress(
-        ws.root, task_id=task_id, stage=agent, status="completed", round_index=index
-    )
-
-
-def _report_progress(pipeline, ws, result_ref):
-    from pace.agents.reporter import run_research_reporter
-
-    run_research_reporter(llm=pipeline._llm(), workdir=ws.root, result_ref=result_ref)
+    commit(result)
 
 
 def _complete_survey_sources(ws, output, result_ref, result):

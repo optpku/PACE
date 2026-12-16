@@ -344,7 +344,7 @@ def verification_components(root: Path, report: dict) -> dict:
 def _selected_application_uses(root: Path, selected: set[str], target_id: str) -> list[dict]:
     from pace.contracts.research.memory import (
         application_is_approved, application_review_bindings, check_binding,
-        load_application_review, read_json,
+        bound_application_review, read_json,
     )
     from pace.orchestrator.memory import RESEARCH_INDEX_REF
 
@@ -358,7 +358,7 @@ def _selected_application_uses(root: Path, selected: set[str], target_id: str) -
             continue
         for bound in application_review_bindings(app):
             check_binding(root, bound)
-        record = load_application_review(root, app)
+        record, _ = bound_application_review(root, app)
         if not record or record["target_contract_id"] != target_id or not application_is_approved(app, record):
             continue
         if read_json(root, record["request_ref"])["verification_ref"] != receipt:
