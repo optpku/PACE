@@ -16,9 +16,9 @@ The instance class, legal inputs and oracles, requested output/error, and availa
 ## Procedure
 
 1. Separate computable inputs and observations from proof-only quantities.
-2. Specify initialization, every update, branch, restart, and stopping rule in the proof.
-3. Prove legality and invariant before using the rate; count rejected as well as accepted trials.
-4. Assemble every requested guarantee, including endpoints and the actual charged operations.
+2. Specify the method, decisions and stopping or output rule at the requested level of detail.
+3. Prove the operations are legal and the result meets the required specification.
+4. Establish any requested convergence or cost guarantee, including all charged operations.
 
 ## Output and handoff
 

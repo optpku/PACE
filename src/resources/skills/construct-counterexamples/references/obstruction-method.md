@@ -12,9 +12,10 @@ regularity, attainment, initialization, domain and oracle conditions all stay
 attached to the formulas. A convenient small example is a diagnostic until
 these checks and the target-level violation are supplied.
 
-For a pointwise implication, calculate the strict violation. For an algorithmic
-or complexity claim, a large gradient or a failed update is insufficient: show
-that every method in the challenged class faces the required difficulty.
+For a pointwise implication, establish the premise and negate the conclusion
+exactly, including equality when it defeats a strict inequality. For a claim
+about a specified algorithm, demonstrate failure under its permitted inputs.
+For an impossibility claim about an entire class, cover every allowed method.
 One possible route is to embed a hard core and simulate the full oracle
 transcript. Derive which calls disclose core information, which auxiliary calls
 disclose none, and why the reported error controls the core error. Establish

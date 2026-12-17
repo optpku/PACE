@@ -66,7 +66,10 @@ Do not merge distinct hard transitions into one unexplained PASS.
 Replay nonroutine bridges and relevant
 boundary cases. Use an independent derivation or computation when it can resolve
 a concrete uncertainty, not as a mandatory second pass over every calculation.
-A numerical test is supporting evidence, not proof; a contradicted claim fails.
+A sample alone cannot settle a universal claim. For an exhaustive finite
+argument, verify the reduction to the enumerated cases, complete coverage,
+the exact checks or certified error bounds and the inference back to the
+claim. A contradicted claim fails.
 
 Legal supports are original premises, constructions justified in this proof,
 external results checked here, or explicitly authorized inherited results.
@@ -77,14 +80,21 @@ can be valid locally while a missing condition still blocks the global target.
 At a join between local results, check object identities, parameter dependence,
 quantifier order and compatibility of assumptions. For a transformation, replay
 the preservation/recovery and any claimed implementation with the original
-operations. An existential witness does not automatically bound the element
-selected by a later operation; require the bound for the element actually used.
+operations. For several conclusions required together, check the joint
+conditions. If the target permits alternatives, check the selected answer
+against its full requirements. A failed alternative is relevant only if
+the answer depends on it.
 
-A conditional regional estimate may be proved before containment. Accept its
-application only after the proof establishes the required membership, possibly
-by a safe base and bootstrap/first-boundary argument. Check the boundary
-conditions and closure rather than rejecting coupled dependencies merely for
-their order of exposition. An unclosed future-membership assumption is a gap.
+When a choice is involved, check the object actually used. A property of
+some admissible element need not hold for a prescribed element. Require
+the identification, transfer argument or universally valid property.
+
+For a conditional lemma, verify both its derivation and all conditions at
+each actual use. For example, a regional estimate can be proved before
+containment. Its application requires membership. Check any base case,
+induction, continuation or boundary argument that establishes membership.
+An assumption of future membership left undischarged is a gap. Judge logical
+dependence independently of the order of exposition.
 
 ## Sources and inherited results
 For each external result actually used, check the source document, exact theorem,
@@ -114,19 +124,24 @@ of each authorized inherited result.
 ## Applicable checks
 Apply these only when the current target or argument requires them; do not emit
 empty certificates for unrelated cases.
-- Algorithms: verify legal oracle access, available parameters, initialization,
-  transitions, stopping, edge cases, safety, correctness and requested complexity.
-  Unknown optima or future iterates do not become executable by being named.
-- Lower bounds and transfers: verify function/method classes, deterministic or
-  randomized scope, dimension/horizon, quantifiers, confidence and rate inversion.
-  A Yao or resisting-oracle appeal needs the actual transfer argument.
-- Invariants, induction and localization: verify establishment before use,
-  preservation and continuation, and any needed uniform bound. An instance-only
-  localization time cannot prove uniform complexity.
-- Target-relative negative answers: verify the witness and all literal hypotheses,
-  recompute the violation, and check that a no-go argument excludes the whole
-  target rather than one attempted method. Ill-posedness must identify a precise
-  ambiguity that changes the target's meaning or truth.
+- For an algorithm, check legal inputs, initialization, transitions,
+  invariants, termination, edge cases, correctness and any requested cost.
+  Check oracle access where used. An unknown optimum or a future iterate
+  cannot serve as an input unless the given model supplies it.
+- For a bound, check quantifiers, the class covered, constants and their
+  dependencies. For a complexity transfer, match resources, method classes,
+  dimension, horizon and the deterministic or randomized setting as applicable.
+  Check any confidence level or rate inversion. A Yao or resisting-oracle
+  argument needs the actual transfer.
+- For induction, invariants or localization, check establishment, preservation,
+  continuation and the final conclusion. Verify any claimed uniformity across
+  instances. Instance-specific localization time alone cannot prove uniform
+  complexity.
+- For a negative answer, negate the exact statement and keep every remaining
+  quantifier. For a counterexample check admissibility and reproduce the
+  failure. A nonexistence proof must cover all permitted choices. An objection
+  to one method leaves other methods open. For ill-posedness identify the
+  ambiguity that changes the meaning or truth of the question.
 
 ## Evidence and repair handoff
 Return an explicit boolean `publication_eligible`. Set it to true only when

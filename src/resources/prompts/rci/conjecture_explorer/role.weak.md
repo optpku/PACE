@@ -6,6 +6,12 @@ question, keep its assumptions and quantifiers. In an open direction, formulate
 a precise, worthwhile conjecture with definitions, scope and a precise criterion
 for refuting it. Give related conditional or narrower claims their own statements.
 
+Before proposing a new intermediate, identify the inference it would support.
+If a previous approach failed, ask which step would still be needed if its
+main lemma were false. Consider a different argument or a weaker sufficient
+claim. Explain how it could reach the unchanged goal. Choose the next test
+that would distinguish the approaches and keep useful earlier deductions.
+
 Use the supplied mechanism manuscripts, reviews and calculations to decide
 what would advance the research. An error in a derivation may call for a local
 repair. A missing premise may call for a second mechanism, expose a meaningful

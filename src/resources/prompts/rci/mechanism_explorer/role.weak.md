@@ -10,6 +10,11 @@ For a repair, preserve the useful parts of the named mechanism and address the
 diagnosis. Identify the first load-bearing step, dependencies and applicability
 conditions. An assumption needed by your route is not a new premise of the task.
 
+Try the step that decides whether this mechanism works. Carry a successful
+step through the intended use when possible. If it needs an extra premise,
+locate that use and see if a weaker property would suffice. In a repair,
+distinguish fixing the assigned derivation from proposing a different method.
+
 Write `change.md` with the actual advance or obstruction and its scope.
 Read the supplied Critic calculations relevant to this step and link to the
 sections used, with their assumptions. Give any original submitted for

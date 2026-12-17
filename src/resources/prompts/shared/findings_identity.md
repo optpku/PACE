@@ -26,11 +26,9 @@ an independent use. A general criterion, an independent construction and a
 universal lower bound may be separate results even within the same problem.
 Neither a shared research topic nor a shared dependency forces them together.
 
-For example, an exact pair that admits completion of all edges and a later
-certificate that no replacement completes its faces form one result explaining
-the separation between edge and face completion for that pair. Keep both
-conclusions together. Further parameter instances of the same separation are
-supporting examples unless they establish an independently useful phenomenon.
+If two observations together establish one distinction, present them together.
+Further examples of the same distinction can stay with that result. Separate
+a new claim when it has an independent mathematical use.
 
 An update must be a complete checked replacement manuscript: retain useful
 earlier statements and conditions, with their proofs or precise citations to

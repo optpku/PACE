@@ -14,6 +14,7 @@ from enum import Enum
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from pace.pipeline_types import DEFAULT_MAX_PARALLEL_AGENTS
 from pace.runtime.schema import STRING, STRING_LIST, closed_object
 
 DIRECTOR_PROTOCOL_SCHEMA_VERSION = "research_director_decision/v2"
@@ -135,7 +136,7 @@ def director_decision_schema(
     *, survey_calls_remaining: int = MAX_SURVEY_CALLS, memory_enabled: bool = False,
     standard: bool = False, scope_aware: bool = False,
     direct_proof: bool = False, methods_only: bool = False, refill: bool = False,
-    max_parallel_agents: int = 2,
+    max_parallel_agents: int = DEFAULT_MAX_PARALLEL_AGENTS,
 ) -> dict[str, Any]:
     """Describe scheduling fields; input paths are reading suggestions."""
 
@@ -225,7 +226,7 @@ def director_decision_schema(
 
 def parse_director_decision(
     payload: Mapping[str, Any], *, errors: list[DirectorProtocolError] | None = None,
-    max_parallel_agents: int | None = 2,
+    max_parallel_agents: int | None = DEFAULT_MAX_PARALLEL_AGENTS,
 ) -> DirectorDecision:
     """Parse one scheduling response; agents choose mathematical guidance."""
 
@@ -328,7 +329,7 @@ def parse_director_decision(
 
 
 def validate_director_decision(
-    decision: DirectorDecision, *, max_parallel_agents: int | None = 2
+    decision: DirectorDecision, *, max_parallel_agents: int | None = DEFAULT_MAX_PARALLEL_AGENTS
 ) -> None:
     """Check only Host-owned scheduling invariants."""
     if not isinstance(decision, DirectorDecision):
@@ -343,7 +344,7 @@ def validate_director_decision(
             raise exc.for_companion(index) from exc
 
 
-def _decision_errors(decision: DirectorDecision, *, max_parallel_agents: int | None = 2):
+def _decision_errors(decision: DirectorDecision, *, max_parallel_agents: int | None):
     if decision.action is DirectorAction.STOP:
         if decision.stop_reason and decision.stop_reason not in DIRECTOR_STOP_REASONS:
             yield DirectorProtocolError("unsupported stop_reason", field="stop_reason")

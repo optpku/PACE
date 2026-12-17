@@ -48,6 +48,7 @@ from pace.contracts.research.director_protocol import (
     validate_director_stop,
 )
 from pace.contracts.research.memory import check_binding
+from pace.pipeline_types import DEFAULT_MAX_PARALLEL_AGENTS
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,7 @@ class DirectorLedEngine(AssignmentExecutor):
         target_contract_id: str = "",
         max_proof_states: int = 18,
         max_rounds: int | None = None,
-        max_parallel_agents: int = 2,
+        max_parallel_agents: int = DEFAULT_MAX_PARALLEL_AGENTS,
         verifier: Callable[..., Any] | None = None,
         reporter: Callable[[str], Any] | None = None,
         review_findings: Callable[..., bool] | None = None,

@@ -32,6 +32,7 @@ from pace.contracts.research.director_protocol import (
     validate_director_stop,
 )
 from pace.contracts.research.memory import digest
+from pace.pipeline_types import DEFAULT_MAX_PARALLEL_AGENTS
 from pace.runtime.prompts import (
     load_prompt_template,
     prompt_root,
@@ -66,7 +67,7 @@ def run_global_director(
     survey_retrieval_enabled: bool = False,
     proof_states_remaining: int | None = None,
     research_rounds_remaining: int | None = None,
-    max_parallel_agents: int = 2,
+    max_parallel_agents: int = DEFAULT_MAX_PARALLEL_AGENTS,
     refill: bool = False,
     call_name: str = "global_research_director",
     semantic_call_fn: Callable[..., SemanticCallResult] = semantic_call,

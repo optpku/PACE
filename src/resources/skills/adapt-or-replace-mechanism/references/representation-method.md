@@ -3,7 +3,7 @@
 Use this method when the assigned relation is obstructed by an uncontrolled
 offset, coupled terms, unsuitable variables or an inconvenient object class.
 An external source is optional. The transformation must preserve the assigned
-statement; a scope change is a proposal for Planner.
+statement. Refer a proposed scope change to the Director.
 
 Start with the consumer's exact needed inequality or construction and identify
 the term that the present representation cannot control. Choose a transformation

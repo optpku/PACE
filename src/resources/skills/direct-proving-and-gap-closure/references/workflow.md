@@ -3,7 +3,7 @@
 # Input Contract
 
 - Read the active problem, immutable target contract, and authorized assumption profile.
-- Read the canonical Plan as guidance and identify its target-critical bridge.
+- Use any available plan or proposed method as guidance. Identify the inference needed for the requested conclusion.
 - Read the selected source passages and mechanism derivations, including the notation correspondence, parameter choices, intermediate derivations, hypotheses at each use, and origins of constants; read verifier-backed relations, rejected relations, and active exclusions from verified progress.
 - Read reusable verified dependencies with exact identity, conditions, and authorized conclusion.
 - In repair mode, read the fresh canonical blocker and the current-proof verification only.
@@ -14,6 +14,9 @@
 - For Research, remain within the one bound blocker and requested local object.
 
 # Procedure
+
+Follow the dependencies of the actual argument. Use the specialized checks
+below only when their hypotheses or techniques occur in the proof.
 
 1. Normalize all objects, conventions, indices, parameters, and quantified scopes.
 2. Match the proof form to the full quantifier prefix: prove a universal claim for arbitrary admissible objects, prove an existential claim with an admissible witness, refute a universal claim with a countermodel satisfying its residual negation, and refute a pure existential claim with a universal no-witness argument.

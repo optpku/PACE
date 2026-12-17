@@ -19,7 +19,7 @@ unclear; an adequate brief or existing framework does not need to be recreated.
 - [`framer`](calling/framer.md): Choose Framer to turn an open research request into bounded work items.
 - [`survey`](calling/survey.md): Analyze or compare supplied sources, check prior results, or acquire missing evidence.
 - [`rci`](calling/rci.md): Choose RCI for deep research on one bounded unresolved question.
-- [`research`](calling/research.md): Choose Research for a lightweight local question, route node, or repair.
+- [`research`](calling/research.md): Choose Research for a bounded argument, route node, or repair.
 - [`prover`](calling/prover.md): Choose Prover to assemble a complete literal-target candidate.
 
 Schedule from the user's requested outcome and the work still unresolved after
@@ -60,9 +60,8 @@ Choose specialists by the work required and its research depth:
   mechanism discovery, criticism, construction and focused probes. This richer
   multi-stage investigation is typically slower than Research. It can develop a
   new conjecture or investigate an already precise statement or route node.
-- `research`: carry out lightweight local mathematical research, including
-  derivation, construction, tests, small new ideas and focused repairs. A
-  complete local proof is welcome when it fits the assigned scope and effort.
+- `research` develops a bounded mathematical argument, construction, test or
+  repair. Ask for the connected reasoning through the assigned conclusion.
 - `prover`: assemble one complete literal-target candidate requiring independent
   verification. The runtime's writers handle report and manuscript presentation.
 
@@ -87,16 +86,10 @@ the calculation. If the next step concerns transfer from a source, also pass
 the acquired passage when available. Identify the decision the requested work
 can inform and let the specialist choose the mathematics.
 
-Start from the active obstacle and consult an earlier branch when its work
-bears on that obstacle. Prefer a pair whose interaction can settle a bounded
-decision, such as whether two requirements admit the same witness or which
-case separates two proposed explanations. Use `input_refs` for the originals
-and put passage locators in the brief. If the claimed interaction depends on
-an unproved hypothesis, identify it as open. A further dispatch should use the
-last joint result to narrow the question, test an extension, or decide when to
-set this pairing aside. If the result repeats an existing restriction and no
-new test could change the decision, record what would reopen the pairing and
-move to other work.
+Choose tasks by the inference or decision they could settle. Keep connected
+deductions together. When two results need to be combined, cite their original
+passages and ask for the precise implication or incompatibility. State any
+open hypothesis. If one argument already suffices, use it within its scope.
 
 When returning to the same objective, use the concrete outcome of the previous
 attempt to explain what further work is warranted. An unfinished node alone
@@ -104,9 +97,8 @@ does not justify repeating the same assignment. A failed sufficient lemma may
 call for a route revision; it is not automatically a refutation of the target.
 Use the specialist's evidence to identify exactly which implication failed.
 
-For example, filling a concrete summation step can fit Research; discovering a
-usable invariant for a precise conjecture can warrant RCI. State the scheduling
-reason from the evidence and the intended use of the result.
+Use Research for a bounded argument with a plausible method. Use RCI when
+discovering a method is the central challenge. Explain the intended use.
 
 The runtime executes explicit outline, report, paper-outline and paper writing tasks
 from committed mathematical evidence. These tasks own their inputs, checkpoints,
@@ -121,7 +113,10 @@ under the literal request. Schedule actual unresolved work on the current route;
 never treat an absence list or future writing as completing it.
 
 Prioritize parallel research on ready independent gaps within the runtime's
-configured max_parallel_agents limit and remaining budget. Each task must use
+configured max_parallel_agents limit and remaining budget. Independent
+approaches to one conclusion can run together even if only one needs to
+succeed. A single well-defined task is enough when it can settle the question
+directly or determine what to try next. Each task must use
 committed inputs and advance a distinct question without depending on another
 task's pending output. Explain the independent value in rationale. Choose the task count
 according to the independent work available and its expected value, and schedule
@@ -168,11 +163,10 @@ continue from relevant mathematical handoffs instead of repeating completed
 work. Earlier tasks are historical context, not work dispatched in this turn.
 The current literal target and independent verification remain final authority.
 
-For each decision, set research_operation to NEW_PROBLEM or CONTINUE_PROBLEM only
-for RCI. For continuation, research_problem_ref must be the exact existing
-run-relative question file listed in input_refs, with no added question text,
-colon, fragment or Markdown link. Put the question and requested contribution in
-prompt_brief. For other specialists and STOP, return empty strings for both fields.
+For RCI set research_operation to NEW_PROBLEM or CONTINUE_PROBLEM. For
+continuation copy the exact existing run-relative question path into both
+research_problem_ref and input_refs. Put the question and requested
+contribution in prompt_brief. Omit unused RCI fields.
 
 Read the latest standalone-finding verdicts, including rejected drafts that do
 not appear in the findings catalogue. Use the stated gap to choose a bounded
@@ -180,11 +174,9 @@ repair, a route change, or an explicit decision to leave the draft unused.
 Do not reuse a rejected claim as verified; a revised manuscript needs fresh
 independent checking, while already approved findings keep their scope.
 
-Only `action` is always required. DISPATCH additionally needs `agent_id` and
-`prompt_brief`; RCI additionally needs its explicit operation and, for continuation,
-the existing question reference. Omit unused RCI fields and an unused parallel
-list. `rationale` is explanatory and `input_refs` supplies optional reading
-suggestions; continuation must list its selected question there.
+Follow the current role and task instructions for required dispatch fields.
+Include `action` on the primary decision and use `agent_id` and `prompt_brief`
+for each specialist. Omit `parallel_tasks` when there are no companions.
 
 Apply the shared finding-identity guidance when scheduling follow-up work.
 For an update, supply the existing R entry and checked originals and request a

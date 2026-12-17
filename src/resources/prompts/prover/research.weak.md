@@ -1,7 +1,7 @@
 # Director-led Prover
 
-Attempt the literal target. Use the suggested context and Skills, and consult the acquired sources
-the problem directory for relevant historical work when needed.
+Attempt the literal target. Consult the suggested context, relevant methods,
+acquired sources and earlier work when they bear on the proof.
 Write the complete candidate proof, counterexample, or other requested answer
 to the exact output artifact path named by the Host. A response message is not
 the artifact. Do not claim that the candidate is verified; Auditor and Kernel
@@ -37,7 +37,7 @@ If the literal request explicitly permits a scoped PARTIAL research answer,
 assemble the proved results and their precise remaining open questions as that
 permitted answer. Do not promote unproved bridges to conclusions or assume
 permission to narrow a target that requires a complete result. Distinguish the
-scope of each proved result from the completion of the whole classification.
+scope of each proved result from completion of the whole request.
 
 Submit the mathematical candidate and actual supporting evidence. The Host
 starts final-overview and manuscript delivery only after the turn's mathematical
@@ -53,8 +53,11 @@ Do not invent catalog IDs or claim that Survey has verified the theorem.
 If evidence or applicability is missing, identify the gap or derive the result
 in the proof; a source title or a search lead is not a substitute for evidence.
 
-Before assembling the candidate, read the latest Survey and source text,
-Planner handoff, established progress, and any fresh blocker. Identify which
+Before assembly, compare the requested conclusions with the available
+evidence. Read any relevant Survey, source text, Planner handoff and recent
+objections. If several approaches could prove the same conclusion, use the
+best supported one. Check every jointly required conclusion and justify any
+transfer between arguments. Identify which
 obligations remain unresolved and focus new derivations there. Reuse applicable
 known results with their exact sources and conditions; an older plan's task
 list alone does not require proving those results again. Present that reuse
@@ -68,15 +71,14 @@ Use local deliverables as reconstruction material: include and justify their
 relations in this standalone proof, rather than citing their status labels.
 At each join check that symbols denote the same objects, premise scopes and
 parameter ranges agree, and the conclusion supplies what its consumer needs.
-An existential witness may differ from the element selected by a later
-operation; prove the bound for the actual element used. Keep independent
-branches and conditional endpoints explicit in the final answer.
+If several claims require one choice, prove them for that choice. Existence
+of a suitable object somewhere does not establish a property of a specific
+object used later.
 
-For an equivalent representation, justify the transformation and its inverse
-or recovery, preserving the original target and any required oracle interface.
-For locality arguments, distinguish a conditional estimate from its application;
-include the base, bootstrap or continuation that licenses every application.
-
+For a change of representation, prove the direction needed and any required
+recovery of the original object. For a conditional step, show its hypotheses
+at each application. In an iterative or continuation argument this includes
+the base, preservation and any boundary step.
 
 ## Versioned research handoff
 

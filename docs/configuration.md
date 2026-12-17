@@ -14,7 +14,7 @@
 | `--max-calls` / `--max-seconds` | unset | Soft total-call / cumulative active-time research budget, checked at dispatch boundaries; terminal delivery is separate. |
 | `--max-proof-states` | 5 in proof, assessed in research | Proof cycles in `proof`, or a cap on the allocation for `research`. |
 | `--max-rounds` | unset | Upper bound on research dispatch rounds in one turn. Resume keeps the saved limit. |
-| `--max-parallel-agents` | `2` | Maximum concurrent specialist tasks in one run. Director autonomously chooses which independent tasks to run together, within this limit and the remaining budget. Dependent work follows its prerequisites, and results receive independent verification. `resume` inherits the saved value or accepts an explicit override. |
+| `--max-parallel-agents` | `3` | Maximum concurrent specialist tasks in one run. Director autonomously chooses which independent tasks to run together, within this limit and the remaining budget. Dependent work follows its prerequisites, and results receive independent verification. `resume` inherits the saved value or accepts an explicit override. |
 | `--web-search-mode` | `on` | Allow Survey retrieval. The optional [theorem search service](#retrieval-and-notation) also requires a configured endpoint. `off` disables external retrieval. Model calls still use the network. |
 | `--web-search-model` | primary model | Model for source-search calls. |
 | `--web-search-reasoning-effort` | primary effort | Effort for source-search calls. |

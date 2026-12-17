@@ -1,6 +1,6 @@
-- `framer`: frame an open request into bounded work items
-- `planner`: develop the proof route and record dependencies among its obligations
-- `survey`: acquire sources and report source gaps
-- `rci`: deeply explore conjectures and mechanisms with a slower multi-stage investigation
-- `research`: carry out lightweight local mathematical research
-- `prover`: assemble one complete literal-target candidate
+- `framer` clarifies requested outcomes and genuine dependencies
+- `planner` designs the mathematical route and records its dependencies
+- `survey` locates and compares source evidence
+- `research` develops one bounded argument through its intended use
+- `rci` investigates a difficult question that needs a new mechanism
+- `prover` assembles the complete candidate for independent review

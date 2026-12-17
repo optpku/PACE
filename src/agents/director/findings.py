@@ -22,6 +22,7 @@ from pace.artifacts.results import (
     relocate_links,
 )
 from pace.artifacts.workspace import _write_json_atomic, is_call_path, is_rci_critic_material, work_ref
+from pace.pipeline_types import DEFAULT_MAX_PARALLEL_AGENTS
 from pace.runtime.prompts import scoped_finding_review, standard_research, standard_workflow
 from pace.runtime.semantic import SemanticInterfaceFailure, StructuredSemanticResult
 
@@ -262,7 +263,7 @@ def check_stage_findings(
     workdir: Path,
     completed_result_refs: Iterable[str],
     retry_errors: bool = False,
-    max_parallel_agents: int = 2,
+    max_parallel_agents: int = DEFAULT_MAX_PARALLEL_AGENTS,
 ) -> bool:
     """Check local findings; the outer orchestrator publishes their bound receipts.
 

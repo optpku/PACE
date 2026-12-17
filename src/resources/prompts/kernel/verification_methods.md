@@ -43,6 +43,9 @@ literal target and checked current candidate determine acceptance.
 
 ## Reading index
 
+Use the cards as conditional checks. Select them by the actual argument.
+For a topic outside the index, follow the definitions and the proof's own
+dependencies. Check every required inference to the same standard.
 Read a card when its scope is present or uncertain in the current candidate.
 The short-proof card applies to a short chain; arithmetic-and-algebra applies
 where a target-critical step uses calculation. Other cards are available within

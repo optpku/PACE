@@ -16,6 +16,8 @@
 
 # Procedure
 
+Select cases by the actual structure of the claim. Use only relevant checks.
+
 1. State the relation under test or the observed effect to explain. Identify which
    simplifying choices preserve the relevant feature.
 2. List the assumptions that every admissible test must satisfy.

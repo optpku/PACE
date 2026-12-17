@@ -22,7 +22,9 @@ the actual defect and update every affected statement so the new candidate is
 internally consistent. Preserve sound reasoning and leave earlier artifacts
 unchanged. Do not make the statement easier to satisfy by adding assumptions.
 
-If the task is false, give an admissible counterexample with its exact scope.
+If the statement is false, prove its negation at the requested scope.
+Verify a counterexample when one suffices. Discharge all remaining
+quantifiers, including any required nonexistence argument.
 If it remains unresolved, preserve useful work and identify the first missing
 implication. Do not claim proof acceptance or silently escalate to research.
 Auditor and Kernel judge the submitted candidate. Final summaries and optional

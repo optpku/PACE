@@ -8,26 +8,20 @@ description: Choose Research for a lightweight local question, route node, or re
 Read the [common dispatch guidance](../dispatch.md)
 together with these role-specific instructions.
 
-For `research`, begin with `EXECUTE_LOCAL_TASK`. Select one bounded question,
-existing route node or local repair and preserve its assigned objective,
-assumptions, scope and expected output. Allow local creative attempts and a
-complete proof when feasible. A bounded task may ask what explains a documented
-observation. Cite the originating manuscript and request one calculation that
-can distinguish the live explanations, or clarify which feature matters when
-the explanation is still unknown.
+Start `prompt_brief` with `EXECUTE_LOCAL_TASK`. Give one question, its allowed
+hypotheses, the relevant original passages and a concrete deliverable. Name
+the intended use. Leave the mathematical details to the author.
 
-A bounded task may ask whether two documented lines of work constrain the same
-choice. Request the first consequence supported by both arguments, a scoped
-incompatibility, or the precise missing correspondence. On continuation,
-identify the previous joint deduction and the new distinction the next
-calculation should resolve.
+- If a direct argument looks feasible, ask for the connected proof through
+  that use. Include any decisive boundary case.
+- For an observation, ask what accounts for it and how far the explanation
+  extends. A calculation is useful when it distinguishes plausible accounts.
+- When combining results, cite the passages to be joined. Ask for the
+  implication under compatible hypotheses or the exact missing link.
 
-After an unsuccessful attempt, read the concrete
-blocker: a focused derivation or repair may merit Research, unresolved mechanism
-or conjecture search may merit RCI, and evidence changing route dependencies may
-merit Planner. Do not ask Research to redesign the whole route or automatically
-repeat it merely because the same node remains open.
-
+On continuation, state what the last attempt changed and the question that
+remains. Send a focused repair to Research. Use RCI for sustained discovery
+and Planner when the route dependencies need revision.
 
 ## Versioned task continuity
 

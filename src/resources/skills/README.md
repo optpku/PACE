@@ -3,7 +3,11 @@
 Choose a method for the current obligation, then read its `SKILL.md` and only
 the relevant references or example. Links below are relative to this index.
 Director may recommend a method in `prompt_brief` or name its file in
-`input_refs`; the Host does not select mathematical strategies.
+`input_refs`. Use only the checks that apply to the actual problem. Examples
+illustrate a technique and impose no additional assumptions or deliverables.
+In standard research the Director selects and records methods. In weak
+research Planner manages the formal route and Director dispatches tasks.
+Follow the active role instructions for authority, inputs and output files.
 
 | Skill | Use when | Typical role |
 | --- | --- | --- |
@@ -11,7 +15,7 @@ Director may recommend a method in `prompt_brief` or name its file in
 | [Evidence reuse](evidence-reuse/SKILL.md) | Carry an earlier result into a changed candidate or condition profile. | Planner, Research, Prover |
 | [RCI investigation](rci-investigation/SKILL.md) | Develop conjectures and mechanisms through support, coverage, and challenge. | Director, RCI |
 | [Failure diagnosis](failure-diagnosis/SKILL.md) | Turn a failed attempt or review into a precise next obligation. | Planner, Research, Prover |
-| [Route planning](decompose-and-plan-route/SKILL.md) | Connect premises to the target through explicit dependencies. | Planner |
+| [Route planning](decompose-and-plan-route/SKILL.md) | Connect premises to the target through explicit dependencies. | Director, Planner |
 | [Direct proving](direct-proving-and-gap-closure/SKILL.md) | Derive a scoped claim or repair the load-bearing gap. | Research, Prover |
 | [Mechanism adaptation](adapt-or-replace-mechanism/SKILL.md) | Transfer a source argument or replace its failed ingredient. | Planner, Research, Prover |
 | [Object construction](construct-object-under-properties/SKILL.md) | Build an admissible object and prove its needed properties. | Research, Prover |

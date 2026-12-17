@@ -1,8 +1,8 @@
 # Research Contract Writing Guide
 
-For each proposed direction, bind the claim to one literal target clause, its
-legal conditions, the exact source or verified-result references, and one
-concrete open obligation. Explain how the direction changes a condition or
+For each proposed direction, identify the requested outcome or outcomes it
+serves, their legal conditions, any relevant sources or checked results and
+the concrete question still open. Explain how the direction changes a condition or
 conclusion only when that change is permitted by the supplied target scope.
 Record source applicability bridges, comparison rationale, and what evidence
 would count as progress.

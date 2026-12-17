@@ -1,17 +1,17 @@
-Use bounded numerical or symbolic exploration only to locate a concrete proof
-obligation, check signs, indices, constants, limiting regimes, or search for a
-candidate witness. Keep the calculation in private scratch work and prefer exact
-integers, rationals, symbolic algebra, or explicitly controlled error margins.
+Use numerical or symbolic work for a specific question under the actual
+assumptions. Keep exploratory work in scratch space. Report a requested
+calculation or reproduction with its inputs, method, results and limitations.
 
-Each calculation must be tied to the literal target, its legal assumptions, the
-finite family or parameter range tested, and the local relation it probes. A finite
-screen that finds no violation is only evidence about that tested family. An
-apparent violation is only a candidate witness: replay it with exact values, check
-every assumption and domain condition, and reconstruct the failed relation in the
-ordinary mathematical argument before treating it as a refutation.
+Distinguish a sample from a proof. A sample tests only the cases examined.
+For a proposed counterexample verify admissibility and reproduce the failure
+with exact reasoning or certified bounds. Check strict and non-strict
+inequalities at equality as well.
 
-Do not use numerical output as a premise, universal proof, sharpness claim, or
-replacement for an analytic derivation. Do not create a separate experiment
-protocol, machine-readable result fields, lifecycle stage, or run-status record;
-the final deliverable remains the complete proof artifact and fresh Auditor/Kernel
-evidence decides its mathematical status.
+If computation is part of the argument, justify the reduction, state what
+was checked and give enough detail for independent verification. Exhaustive
+finite reasoning requires complete coverage and correct tests. Control
+rounding and approximation whenever they could affect the conclusion.
+A raw tool result cannot by itself prove a general claim or sharpness.
+
+Use the assigned deliverable and review process. Do not introduce a new
+experiment protocol, receipt format or run status.

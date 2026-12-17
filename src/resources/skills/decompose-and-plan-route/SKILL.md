@@ -17,7 +17,9 @@ The literal target, available source/proof artifacts, current conditions, and la
 
 1. Work backwards from the assigned conclusion and forwards from established premises. Identify which premises the live routes share.
 2. For each genuinely different proof, find its first useful open claim, the conditions it needs and what it would let a later argument prove. Keep facts needed together in one group.
-3. Identify the theorem, construction or counterexample that would change the choice. If all routes need one unproved bridge, develop that bridge first.
+3. Test whether a shared obstacle is necessary. Look for a route around it.
+   Recommend independent work that can start now. If one shared test determines
+   all next moves, recommend it first.
 4. On revision, cite the new evidence at the changed inference and preserve the definitions and proofs of unaffected nodes.
 
 ## Output and handoff

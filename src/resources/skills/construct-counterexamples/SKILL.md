@@ -16,9 +16,9 @@ The challenged statement with all quantifiers, the literal target separately, an
 ## Procedure
 
 1. Write the logical negation, retaining the residual quantifiers.
-2. Choose a small structured family and verify all hypotheses symbolically.
-3. Compute the challenged quantity and demonstrate a strict violation.
-4. State whether the witness refutes the local route, a restricted claim, or the full target.
+2. Decide whether one admissible example suffices or the negation requires a general argument.
+3. Verify the hypotheses and prove the precise failure, including any remaining quantifiers.
+4. Identify whether the refutation reaches a route premise, a restricted claim or the full target.
 
 ## Output and handoff
 

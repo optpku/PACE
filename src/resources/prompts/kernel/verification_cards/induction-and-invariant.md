@@ -6,11 +6,12 @@ Before these checks finish, do not claim this domain obligation is established.
 
 Check establishment before use, preservation and continuation, index range and
 terminal implication. A local estimate can be proved as a conditional lemma
-before containment is closed. Check the safe base and the induction, bootstrap
+before containment is established. Check the base and the induction, bootstrap
 or first-boundary argument that establishes its conditions when it is applied.
 For a boundary argument, verify the needed continuity, boundary attainment and
-strict contradiction. Prove uniform bounds separately; instance-only localization
-time cannot prove uniform complexity.
+conclusion at the boundary, including any strict contradiction used. Check
+uniform bounds separately when required. Instance-only localization time
+cannot prove uniform complexity.
 
 Stop if the proof assumes future membership without closing that dependency, or
 the base/terminal step is missing. Coupled conditional estimates and continuation

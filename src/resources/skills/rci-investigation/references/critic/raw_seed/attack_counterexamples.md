@@ -1,15 +1,12 @@
-# Raw-Seed Counterexample Attack
+# Test a proposed claim
 
-Construct the smallest explicit instance that pressures the seed's mathematical
-direction. Generic advice to check examples is insufficient.
+State the exact negation and choose a test that could expose a real failure.
+For an instance, give the object, verify the hypotheses and exhibit the
+violated conclusion. For an existential or mixed claim, identify any remaining
+quantifiers and test an obstruction that addresses them. Use a symbolic
+argument when an isolated example cannot answer the question.
 
-Specify the instance, parameters, dimension or horizon, and why every legal
-assumption is satisfied. Calculate a named observable such as a slack sign,
-residual, equality case, coefficient gap, divergent constant, lost
-cancellation, noise floor, or endpoint instability. Say whether the calculation
-breaks the direction, narrows it, or becomes a reusable failure test.
-
-A seed survives this attack only when the explicit calculation does not break
-it and the calculation still exposes a useful downstream test. No
-counterexample found without a visible instance and calculation is
-inconclusive, not acceptance.
+Report the concrete deduction and its scope. Distinguish a refutation,
+a restriction on the method and a useful test for later work. If a test is
+inconclusive, state which condition or case remains. An unsuccessful search
+gives no proof of the claim.

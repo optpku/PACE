@@ -19,8 +19,10 @@ new lemma, parameter range, or method within that question is continuation.
 
 For continued work, read the recorded obstacle and reopening condition. Name
 the next missing implication to the original target and what this attempt would
-decide about it. Reopen a failed mechanism only with new evidence, a changed
-assumption, or a different mathematical move that addresses the obstacle. Use
+decide about it. If the last method failed, state the exact obstruction. Ask whether another
+argument can avoid it under the same hypotheses. Reopen the old method when
+new evidence or a changed test addresses that obstruction. A modified premise
+needs its own explicit scope and cannot silently replace the original. Use
 Research for a fixed local derivation with a clear method. When an alternative
 only strengthens an auxiliary result and its link to the target is still
 missing, address that link or reassess the route. For new or revised questions, include any directly relevant

@@ -1,40 +1,37 @@
-# Construct an Algorithm in Proof Prose
+# Construct an algorithm under the stated assumptions
 
-# Input Contract
+## Identify the contract
 
-- Read the literal target, the current dossier, the selected source or mechanism context, and the
-  other injected Skills.
-- Treat Plans, Survey material, prior proofs, prototypes, numerical results, and local workbench
-  notes as SEARCH_CONTEXT_ONLY.
+Read the requested inputs, outputs and guarantees. Identify the admissible
+instances, available information and any cost model. Preserve constraints
+on randomness, memory, precision or oracle access where imposed. Treat plans,
+prior attempts and prototypes as guidance. Check any mathematics you reuse.
 
-# Procedure
+## Specify and justify the method
 
-The algorithm and its success semantics live in the proof prose. Do not create a separate
-machine-readable contract, construction file, certificate, or lineage record. State the instance
-class, legal oracle interface, inputs and outputs, initialization, computable parameters,
-transitions, branches, restarts, stopping, edge cases, auxiliary sequences, potentials, trajectory
-safety, rate, complexity, and sharpness requirements that the literal target actually requests.
-Classify quantities as literal inputs, oracle observations, theorem data supplied by the instance,
-or proof-only values. Unknown optima, future iterates, and solution-dependent constants are never
-computable merely because the proof names them.
+Define how to obtain the output from permitted information. State the
+initialization, decisions, transitions and stopping rule the method uses.
+At each step distinguish available data from quantities used only in the
+analysis. For example, a proof may refer to an unknown optimum even when the
+algorithm cannot query it.
 
-Prove every requested property in the current scope. Establish legality before first use,
-well-definedness, invariant or potential, all accepted and rejected trials, restart and oracle
-accounting, finite-horizon and boundary cases, and the exact target assembly. Keep upper-bound and
-lower-bound reasoning separate. A special case, pseudocode fragment, experiment, or failed method
-does not settle a broader target.
+Prove well-definedness, correctness and the required termination or limiting
+behavior. Establish invariants before using them. Check exceptional cases
+and any conditions needed to take the next step. For a randomized algorithm
+verify the requested probability or expectation guarantee.
 
-If the target is false or ill-posed, give a target-relative witness or incompatibility and verify
-all literal hypotheses and quantifiers. A local route failure is only repair evidence. Finish with a
-complete proof or a precise negative resolution covering every literal target clause.
+When resource bounds are requested, count all charged operations, including
+rejected trials and restarts where applicable. Justify any conversion between
+a rate and a cost. An upper bound alone does not establish optimality.
 
-# Handoff and Failure Discipline
+## Hand off the result
 
-- Planner records obligations and context files; it does not choose a construction for the Prover.
-- Prover writes one self-contained proof and owns the mathematical route.
-- Research studies one requested property as search context and never replaces the proof.
+Deliver the assigned scope. Research can settle an individual property.
+Prover gives the complete algorithm and proof when assembling a candidate.
+Use the supplied output format. A proposed method, experiment or unverified
+source cannot supply a missing argument.
 
-Describe missing work in ordinary prose and point to the relevant context path. The Host selects
-files, assembles the prompt, invokes the model, persists the raw response, and enforces only literal
-target identity and final Auditor/Kernel evidence. It does not normalize, score, or materialize
-mathematical contracts or artifacts.
+If an approach fails, identify the exact assumption or step that fails and
+the consequence for this method. A general impossibility conclusion needs
+an argument covering every method allowed by the question. Refer changes
+of strategy to the Director.

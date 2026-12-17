@@ -326,7 +326,8 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
 def add_execution_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--max-parallel-agents", type=int, default=None,
-        help="maximum concurrent specialist tasks per run (default 2); resume inherits the saved value",
+        help=f"maximum concurrent specialist tasks per run (default {DEFAULT_MAX_PARALLEL_AGENTS}). "
+             "Resume inherits the saved value.",
     )
     parser.add_argument("--json", action="store_true", help="emit started and completed JSONL records")
     parser.add_argument(

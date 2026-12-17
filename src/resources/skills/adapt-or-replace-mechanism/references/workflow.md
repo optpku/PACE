@@ -4,7 +4,7 @@
 
 - Read the selected source passages and mechanism derivations, including the notation correspondence, parameter choices, intermediate derivations, hypotheses at each use, and origins of constants.
 - Record each source statement, hypothesis, scope, notation map, and authority tier exactly.
-- Record its ambient spaces, norm or locally convex topology, dual pairing, and meanings of closure and continuity.
+- Identify the structures the mechanism uses. For analytic arguments include any relevant topology, pairing and notion of convergence.
 - Read the active target contract, condition profile, oracle model, and resource restrictions.
 - Read verified route failures and source-applicability blockers when present.
 - Treat orientation-only material as a mechanism lead, not as a citable theorem.
@@ -12,6 +12,9 @@
 - Do not add a source hypothesis to the target merely because the source needs it.
 
 # Procedure
+
+Use the steps relevant to the proposed transfer. Examples from a particular
+field impose no restrictions on unrelated problems.
 
 1. State the precise target relation that the mechanism is intended to supply.
 2. Extract the source theorem or derivation blueprint in its original quantified scope.
@@ -40,12 +43,10 @@
 21. If adaptation fails, isolate the first exact hypothesis or relation that does not transfer.
 22. Propose a replacement whose substantive mathematical ingredient differs at that obstacle; distinguish a concrete local adaptation from an ingredient still needing deeper research.
 23. A failure of convex separation, one recovery map, or one localization lemma excludes only that ingredient unless an exhaustive impossibility proof is supplied.
-24. Trace the affected downstream dependencies rather than attaching a new name to the old failed route; canonical route changes belong to Planner.
-25. For composite proximal routes, test centering, shifted-prox cancellation, and coupled Lyapunov structure.
-26. If a moving-center comparison has no valid transfer lemma, replace it with a route whose analysis stays in one authorized parameterized family, such as a virtual-step continuation.
-   Likewise, replace any adaptive-curvature argument whose rejection/high-level accounting has no
-   proved monotone potential or disjoint charging map. A familiar dyadic line-search pattern is a
-   search heuristic, not a transferable rate lemma.
+24. Trace affected downstream uses. Give the Director the proposed change and its justification. In weak research Planner handles formal updates.
+25. When adapting a specialized method, check its defining identities in the new setting. For example, a shifted proximal step may require a cancellation that fails after the change.
+26. If a moving comparison or an adaptive search is essential, prove the transfer and account for the operations actually performed. An alternative argument may avoid the comparison or use a different justified cost bound.
+
 27. For a research claim, state the obstacle or alternative as a precise proposed target without silently replacing the assigned question.
 28. Keep unverified transfer ideas at hypothesis or search-only evidence level.
 

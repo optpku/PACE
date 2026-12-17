@@ -27,8 +27,9 @@ supplies no mathematical evidence about the conjecture.
 ## Output and handoff
 
 Return the failed relation, evidence, scope reached, affected consumers, and
-the smallest useful next task. Recommendations go to Director; Planner owns
-route updates, and Prover writes a complete current candidate. A failure report
+the next task that could settle the issue. Send recommendations to Director.
+Planner owns formal route updates in weak research. Prover assembles the
+complete candidate. A failure report
 or patched paragraph does not replace fresh whole-proof verification.
 
 - [Diagnosis and repair guide](references/repair.md)
