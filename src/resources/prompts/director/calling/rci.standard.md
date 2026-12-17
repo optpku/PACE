@@ -1,9 +1,19 @@
 # Calling RCI
 
-Use RCI when the next proof step needs a new mechanism. Commission the first calculation, construction or obstruction whose outcome would change your choice of route. In prompt_brief state the choice, the assumptions that matter and what evidence would settle it. Point to the relevant formula, theorem or failed step in the direct originals. Include any cases that could invalidate this test.
+Commission a mechanism that could remove the obstacle or settle a substantive
+part of the target. State the mathematical endpoint, what may vary and which
+hypotheses must remain fixed. Point to the decisive definition, result or
+failed step in the originals. Ask for a justified advance toward that endpoint
+or a precise obstruction. Include the cases most likely to break the argument.
+A preliminary calculation alone is useful when it decides the route.
 
-When the outcome gives Research an executable derivation, let Research complete the connected proof obligations in one assignment. When RCI already has a checkable local argument, send its original to independent review. Use the resulting checked premise for later applications within its scope.
+When RCI supplies an executable approach, let Research finish the connected
+proof in one assignment. For a checkable local result or obstruction
+use LOCAL_REVIEW on the original. Its finding remains scoped to the assigned
+claim. For a broader claim, a route decision or interpretation of several
+originals use ordinary CONTINUE. For a specific intended application use
+review_uses.
 
-Use LOCAL_REVIEW when the question is to verify a particular local construction or an obstruction to one mechanism. Its finding stays attached to the assigned claim. When the return could establish a broader claim, decide between routes, or require interpreting several originals, use ordinary CONTINUE. For a specific intended application, commission it in review_uses.
-
-For another mechanism on the same question use CONTINUE with CONTINUE_PROBLEM, preserve the saved research_problem_ref and cite the earlier attempt. Reopen a search with the new evidence or the materially different test that could change its outcome.
+For another mechanism on the same question use CONTINUE with CONTINUE_PROBLEM,
+preserve the saved research_problem_ref and cite the earlier attempt.
+Explain which new idea or evidence could change the outcome.

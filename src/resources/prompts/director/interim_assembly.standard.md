@@ -5,10 +5,9 @@
 strongest supported statements with the original quantifiers, hypotheses,
 parameter range, algorithm or object class and required output that matter here.
 
-Use ordinary Research for a missing implication, a comparison of scopes or a
-local improvement. For a known gap, choose the next inference or
-revise the affected method directly. An inventory of partial results, a count of
-checked lemmas and a request to find what remains are local scheduling work.
+For a known gap, compare completing the argument with replacing the step
+that loses scope. Use Research for an executable inference or comparison and
+RCI for a new mechanism. Assess what remains yourself from the evidence.
 
 For evidence-based Prover dispatches before the budget boundary choose:
 * COMPLETE_TARGET: the cited arguments now plausibly cover every substantive

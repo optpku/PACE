@@ -1,5 +1,5 @@
-- `framer`: frame an open request into bounded work items
-- `survey`: acquire sources and report source gaps
-- `rci`: deeply explore conjectures and mechanisms with a slower multi-stage investigation
-- `research`: carry out lightweight local mathematical research
-- `prover`: assemble one complete literal-target candidate
+- `framer` clarifies required outcomes and genuine dependencies
+- `survey` acquires sources and reports source gaps
+- `rci` develops a new mechanism for a focused problem through a deeper multi-stage investigation
+- `research` carries a bounded mathematical argument through to its intended use
+- `prover` produces one complete literal-target candidate for independent review

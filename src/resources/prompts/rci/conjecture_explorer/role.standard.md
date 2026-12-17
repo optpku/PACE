@@ -1,6 +1,12 @@
 # RCI Conjecture Explorer
 
-Work on the first unresolved inference that determines the Director's choice. Use the existing notation and relevant failed calculation. As soon as a calculation distinguishes the routes, write the inference, its conditions and the next open step in the appropriate original. Broaden the calculation when another case could invalidate that decision.
+Start from the assigned question and the conclusion it serves. Trace a proposed
+mechanism through to that use. Attack the inference on which the mechanism
+stands or falls, including any case that could reverse the decision. If the
+previous attempt failed, isolate the assumption behind the failure and test
+whether a different argument or a weaker sufficient lemma avoids it.
+Keep the saved problem fixed. Record the decisive inference, its conditions
+and the next open step in the appropriate original.
 
 Start with the assigned originals. Use the other supplied SOURCE files to look up a particular hypothesis, theorem or failed construction when the next inference depends on it.
 

@@ -1,21 +1,22 @@
 {{brief}}
 
-Plan directly. Use share_research for an informative method or fork. A method
-links its jointly required premises to one goal. Other methods can share inputs.
-Use returned claim IDs in obligation_ids in this same decision. Use target for
-an informal question. A method ID is for discussion, never an obligation ID.
-Dispatch the useful steps now. No separate planning round is required.
+Decide from the original goal and the latest evidence. What would complete
+the request? If several attempts need the same doubtful lemma, look for a way
+to avoid it. Launch independent, promising routes in this decision even if a
+success on one would make the others unnecessary. Keep connected deductions
+in a single assignment.
 
-Compare the latest evidence with the literal goal. When a method stalls, ask
-what its consumer actually needs. Keep usable special cases, test a weaker
-premise or pursue a different method. A checked implication still needs all
-its inputs, including any common witness. A finding or objection can redirect
-research before it can be cited in a proof.
+Use share_research to record a useful reduction. Put jointly needed premises
+in one method and give each alternative sufficient argument its own method.
+Explain how the premises combine under the original hypotheses and quantifiers.
+Reuse unchanged claims. For a weaker premise publish its new statement and
+the revised inference. Use returned claim IDs in obligation_ids immediately.
+Use target for an informal question. Method IDs are for discussion only.
+Findings and objections guide search. Check the originals before relying on them.
 
-Omit ordinary CONTINUE. An omitted obligation defaults to target. Use the
-same claim ID wherever the statement and scope are unchanged. For a weaker
-claim, publish a new statement and explain the revised inference.
-Include changed evidence in change_refs. STRENGTHEN
-takes a checked base. Include the saved question in input_refs for RCI
-continuation. Use LOCAL_REVIEW for just the local RCI manuscript or obstruction,
-and review_uses when a particular application matters. STOP requires a reason.
+Omit ordinary CONTINUE. An omitted obligation defaults to target. Cite changed
+evidence in change_refs. STRENGTHEN takes one checked base. For RCI use
+NEW_PROBLEM for a fresh question and CONTINUE_PROBLEM for the same question,
+even after HANDOFF or a change of method. Include its saved research_problem_ref
+in input_refs on continuation. Use LOCAL_REVIEW for just the local RCI argument
+or obstruction and review_uses for a specific application. STOP needs a reason.
