@@ -273,15 +273,16 @@ def _result_exit_code(result) -> int:
 
 def print_writing_result(output: Path, *, run_dir: Path, action: str, machine: bool) -> None:
     key = TASKS[action].artifact
-    details = {}
     if action == "paper":
         details = {name: str(run_dir / ref) for name, ref in paper_artifacts(run_dir).items()}
         details["paper_build"] = paper_build_status(run_dir)
+    else:
+        details = {key: str(output)}
     if machine:
-        _emit(f"{action.replace('-', '_')}_completed", run_dir=str(run_dir), **{key: str(output)}, **details)
+        _emit(f"{action.replace('-', '_')}_completed", run_dir=str(run_dir), **details)
     else:
         print(f"{key}={output}", flush=True)
-        if details:
+        if action == "paper":
             print(
                 f"paper_build={details['paper_build']}; diagnostics={output.parent / 'build.json'}",
                 flush=True,

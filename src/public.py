@@ -4,7 +4,12 @@ from pace.agents.rci.roles import ROLE_BINDINGS
 from pace.agents.web_reporter import build_prompt as build_web_reporter_prompt, run as run_web_reporter
 from pace.artifacts.calls import select_reader_attempts
 from pace.artifacts.events import listen_events, read_events
-from pace.artifacts.results import finding_entries, relocate_links
+from pace.artifacts.results import (
+    FINDINGS_LIBRARY_REF,
+    READER_CATALOG_REF,
+    finding_entries,
+    relocate_links,
+)
 from pace.artifacts.workspace import (
     CURRENT_TURN_REF,
     RunWorkspace,
@@ -31,6 +36,8 @@ from pace.runtime.semantic import commit_artifact_call_failure, commit_artifact_
 
 __all__ = [
     "CURRENT_TURN_REF",
+    "FINDINGS_LIBRARY_REF",
+    "READER_CATALOG_REF",
     "RETRY_CONFIGURATION",
     "ROLE_BINDINGS",
     "TERMINAL_PDF_FAILURES",

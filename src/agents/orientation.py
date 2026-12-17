@@ -107,10 +107,10 @@ def run_problem_orientation(
                 semantic_schema=problem_extraction_output_schema(recommend_mode=recommend, combined=combined),
                 host_schema_version="target_and_brief/v1" if combined else "target_locations/v2",
                 authority="ProblemContentExtractor",
+                validator=lambda payload: validate_problem_extraction_payload(text, payload),
                 on_accept=accept_extraction,
             ),
             host_metadata={"task_id": "orientation", "stage_ref": work_ref(root, "orientation")},
-            validator=lambda payload: validate_problem_extraction_payload(text, payload),
         )
         if isinstance(extraction, SemanticInterfaceFailure):
             return {
