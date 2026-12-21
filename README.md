@@ -97,9 +97,26 @@ Use `outputs/my-conjecture` instead for the research example. [Recovery details]
 
 ## Featured achievements
 
-These two investigations highlight PACE's work on a classical convergence-order question and a recent open problem in optimization dynamics. Two further complexity results are summarized below, with links to the full case pages.
+The first three cases cover planar limit cycles, the convergence order of BFGS and Heavy-Ball dynamics. The table below summarizes two further results in stochastic optimization.
 
-### 1. BFGS: a convergence-order question spanning over 40 years
+### 1. Hilbert’s sixteenth problem — counting nonalgebraic limit cycles in Liouvillian systems
+
+**The question.** How many isolated periodic orbits can a planar polynomial vector field of degree at most $d$ have? For Liouvillian integrable fields, let $A(d)$ be the maximum number of **nonalgebraic limit cycles**, those that lie on no algebraic curve.
+
+**PACE-assisted result.** The manuscript establishes quadratic growth and shows that $A(d)/d^2$ converges to a positive constant.
+
+$$
+\left\lfloor\frac{d+1}{4}\right\rfloor^2\le A(d)\le\frac{5d^2-d-2}{2},
+\qquad \lim_{d\to\infty}\frac{A(d)}{d^2}\in[1/16,5/2].
+$$
+
+**Why it matters.** Every cycle counted by $A(d)$ is hyperbolic. For any Liouvillian field with at least one such cycle, the bound $3d^2-2$ covers **all** its limit cycles, including algebraic ones, counted with return multiplicity. The unrestricted Hilbert number has a [sextic lower bound](https://palomar-registry.org/entry?id=PALOMAR-2026-12-19-000139&version=1).
+
+[Case details (Markdown)](docs/results/hilbert-16-limit-cycles.md) · [Uniform finiteness for general polynomial fields](https://github.com/openai/math/tree/main/preprints/uniform-bounds-for-planar-polynomial-limit-cycles-September-24-2026)
+
+---
+
+### 2. BFGS: a convergence-order question spanning over 40 years
 
 **The open question.** The question dates to Powell's 1983/1984 work on exact-line-search variable-metric methods. [Yuan (1984)](https://lsec.cc.ac.cn/pub/yyx/papers/1984IMAJNA-4-233-239.pdf) established an infimum Q-order of one in the $C^2$ convex class, using a family of examples whose orders approach one. Can a single infinitely smooth, strongly convex objective and a single trajectory attain that boundary?
 
@@ -113,7 +130,7 @@ These two investigations highlight PACE's work on a classical convergence-order 
 
 ---
 
-### 2. Heavy-Ball: answering a dynamics riddle posed in 2025
+### 3. Heavy-Ball: answering a dynamics riddle posed in 2025
 
 **The open question.** In [*Two Riddles in Heavy-Ball Dynamics* (2025), §3](https://arxiv.org/html/2502.19916v1#S3), Goujaud, Taylor, and Dieuleveut ask what happens when Heavy-Ball parameters admit neither their specified two-point linear/quadratic Lyapunov certificate nor a nonconstant periodic orbit. Can the method still converge globally?
 
@@ -136,7 +153,7 @@ where neither the specified certificate nor any nonconstant finite cycle exists.
 | Fixed-path stochastic optimization | A lower bound combining statistical estimation and network propagation matches the upper bound's principal polynomial dependencies for local linear-span methods on a fixed lazy path. Both costs persist with zero local heterogeneity at the optimum. | [Case details](docs/results/path-network-lower-bound.md) |
 | Stochastic bilevel optimization | The optimal precision exponent is **two**, with a single logarithmic gap between upper and lower bounds, under the specified state-independent additive-noise, same-sample oracle and per-return accounting. | [Case details](docs/results/bilevel-additive-noise.md) |
 
-[All four problem statements, results, and references](docs/results/README.md).
+[All five problem statements, results, and references](docs/results/README.md).
 
 ## License
 

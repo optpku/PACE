@@ -97,9 +97,26 @@ pace continue --run-dir outputs/even-square --message followup.md \
 
 ## 标志性成果
 
-以下两项成果分别展示 PACE 对经典收敛阶问题和近期优化动力学开放问题的研究。另两项复杂度结果汇总在表格中，可通过链接阅读完整案例。
+前三项成果涉及平面极限环、BFGS 收敛阶和 Heavy-Ball 动力学。下表另列两项随机优化复杂度结果。
 
-### 1. BFGS：延续四十余年的收敛阶问题
+### 1. 希尔伯特第 16 问题——Liouvillian 可积场中非代数极限环数的二次增长
+
+**研究问题。** 次数不超过 $d$ 的平面多项式向量场能有多少条孤立周期轨道？在 Liouvillian 可积场中，记不落在任何代数曲线上的极限环数的最大值为 $A(d)$。
+
+**PACE 辅助研究的结果。** 研究稿给出显式的二次上下界，并证明 $A(d)/d^2$ 收敛到一个正常数。
+
+$$
+\left\lfloor\frac{d+1}{4}\right\rfloor^2\le A(d)\le\frac{5d^2-d-2}{2},
+\qquad \lim_{d\to\infty}\frac{A(d)}{d^2}\in[1/16,5/2].
+$$
+
+**研究意义。** 这些非代数极限环都是双曲环。只要一个 Liouvillian 可积场含有一条非代数极限环，其**全部极限环**（包括代数环）的返回重数之和就不超过 $3d^2-2$。一般多项式场的希尔伯特数已有[六次增长下界](https://palomar-registry.org/entry?id=PALOMAR-2026-12-19-000139&version=1)。
+
+[案例详情（Markdown）](docs/results/hilbert-16-limit-cycles.md) · [一般多项式场的一致有限性](https://github.com/openai/math/tree/main/preprints/uniform-bounds-for-planar-polynomial-limit-cycles-September-24-2026)
+
+---
+
+### 2. BFGS：延续四十余年的收敛阶问题
 
 **开放问题。** 这一问题源于 Powell 在 1983/1984 年对精确线搜索变尺度法的研究。[Yuan（1984）](https://lsec.cc.ac.cn/pub/yyx/papers/1984IMAJNA-4-233-239.pdf)在 $C^2$ 凸函数类中证明 Q 阶下确界为 1，构造了一族收敛阶趋近于 1 的例子。一个无限光滑、强凸目标函数和一条固定轨迹，能否真正达到这一边界？
 
@@ -113,7 +130,7 @@ pace continue --run-dir outputs/even-square --message followup.md \
 
 ---
 
-### 2. Heavy-Ball：回答 2025 年提出的动力学开放问题
+### 3. Heavy-Ball：回答 2025 年提出的动力学开放问题
 
 **开放问题。** Goujaud、Taylor 与 Dieuleveut 在 [*Two Riddles in Heavy-Ball Dynamics*（2025）第 3 节](https://arxiv.org/html/2502.19916v1#S3)提出：当 Heavy-Ball 参数既没有指定的两点线性／二次 Lyapunov 证书，也没有非恒定周期轨道时，算法会怎样演化？它是否仍能全局收敛？
 
@@ -136,7 +153,7 @@ $$
 | 固定路径网络上的随机优化 | 对固定惰性路径上的本地线性张成方法，建立同时包含统计估计项与网络传播项的下界，与上界的主多项式依赖匹配；即使最优点处局部异质性为零，两项代价仍然存在。 | [案例详情](docs/results/path-network-lower-bound.md) |
 | 加性噪声下的随机双层优化 | 在指定的状态无关加性噪声、同样本查询且逐返回计费的 oracle 模型下，确定最优精度指数为 **2**，上下界仅相差一个对数因子。 | [案例详情](docs/results/bilevel-additive-noise.md) |
 
-[查看四项问题的完整题面、结论与参考文献](docs/results/README.md)。
+[查看五项问题的完整题面、结论与参考文献](docs/results/README.md)。
 
 ## 许可证
 
