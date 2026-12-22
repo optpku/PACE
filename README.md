@@ -101,18 +101,18 @@ The first three cases cover planar limit cycles, the convergence order of BFGS a
 
 ### 1. Hilbert’s sixteenth problem — counting nonalgebraic limit cycles in Liouvillian systems
 
-**The question.** How many isolated periodic orbits can a planar polynomial vector field of degree at most $d$ have? For Liouvillian integrable fields, let $A(d)$ be the maximum number of **nonalgebraic limit cycles**, those that lie on no algebraic curve.
+**[Full proof (PDF, 50 pages)](docs/results/hilbert-16/Liouvillian_Limit_Cycles.pdf)** · [Full proof (Markdown)](docs/results/hilbert-16/Liouvillian_Limit_Cycles.md) · [Results and proof outline](docs/results/hilbert-16-limit-cycles.md)
 
-**PACE-assisted result.** The manuscript establishes quadratic growth and shows that $A(d)/d^2$ converges to a positive constant.
+**The question.** How many **nonalgebraic limit cycles** can a real planar Liouvillian polynomial vector field of degree at most $d$ have? A cycle is nonalgebraic if it lies on no algebraic curve. Let $A(d)$ denote the maximum count.
+
+**PACE-assisted result.** We prove explicit quadratic bounds and show that $A(d)/d^2$ converges to a positive constant.
 
 $$
 \left\lfloor\frac{d+1}{4}\right\rfloor^2\le A(d)\le\frac{5d^2-d-2}{2},
 \qquad \lim_{d\to\infty}\frac{A(d)}{d^2}\in[1/16,5/2].
 $$
 
-**Why it matters.** Every cycle counted by $A(d)$ is hyperbolic. For any Liouvillian field with at least one such cycle, the bound $3d^2-2$ covers **all** its limit cycles, including algebraic ones, counted with return multiplicity. The unrestricted Hilbert number has a [sextic lower bound](https://palomar-registry.org/entry?id=PALOMAR-2026-12-19-000139&version=1).
-
-[Case details (Markdown)](docs/results/hilbert-16-limit-cycles.md) · [Uniform finiteness for general polynomial fields](https://github.com/openai/math/tree/main/preprints/uniform-bounds-for-planar-polynomial-limit-cycles-September-24-2026)
+**Why it matters.** Every nonalgebraic limit cycle of a Liouvillian field is hyperbolic. For any Liouvillian field with at least one such cycle, the bound $3d^2-2$ covers **all** its limit cycles, including algebraic ones, counted with return multiplicity.
 
 ---
 

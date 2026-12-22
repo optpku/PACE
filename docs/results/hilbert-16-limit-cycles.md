@@ -1,14 +1,14 @@
 # Hilbert’s sixteenth problem — nonalgebraic limit cycles in Liouvillian systems
 
-[Results](README.md) · [PACE](../../README.md#featured-achievements)
+**[Full proof (PDF, 50 pages)](hilbert-16/Liouvillian_Limit_Cycles.pdf)** · [Full proof (Markdown)](hilbert-16/Liouvillian_Limit_Cycles.md)
 
-**Area.** Planar polynomial dynamics and Liouvillian integrability.
+*Planar limit cycles, hyperbolic returns and Liouvillian polynomial fields* · 21 December 2026
 
-**Result.** For Liouvillian polynomial fields, the maximum number of nonalgebraic limit cycles grows quadratically with the degree. If a field in this class has even one nonalgebraic cycle, the PACE-assisted manuscript bounds the sum of return multiplicities of all its cycles.
+**PACE-assisted result.** The maximum number of nonalgebraic limit cycles grows quadratically with the degree. If a Liouvillian field of degree at most $d$ has even one nonalgebraic limit cycle, the sum of return multiplicities over all its limit cycles is at most $3d^2-2$.
 
 ## What is counted?
 
-The second part of Hilbert’s sixteenth problem asks about the number and arrangement of limit cycles of real planar polynomial fields. A limit cycle is an isolated periodic orbit. Count each geometric image once. Write $H(d)$ for the supremum of this count over all fields of degree at most $d$.
+A limit cycle is an isolated periodic orbit of a real planar polynomial field. Count each geometric image once. Write $H(d)$ for the supremum of this count over all fields of degree at most $d$.
 
 For the restricted count $A(d)$, take $d\ge 1$ and impose two conditions.
 
@@ -55,14 +55,19 @@ $$
 H(d)\le 2H_-(d)=2H_+(d)\le H(d)+d(2d-1).
 $$
 
-Thus each maximum is asymptotic to half of $H(d)$, using uniform finiteness and any lower bound growing faster than $d^2$. The [sextic lower bound for the unrestricted count](https://palomar-registry.org/entry?id=PALOMAR-2026-12-19-000139&version=1) illustrates the difference in growth between the unrestricted and Liouvillian counts.
+Together with uniform finiteness and the superquadratic lower bound for $H(d)$, this shows that each maximum is asymptotic to half of $H(d)$. Proposition 1.6 gives the argument and references.
 
-## Sources
+## Where to find the proofs
 
-- *Planar limit cycles, hyperbolic returns and Liouvillian polynomial fields*. PACE-assisted research manuscript, 21 December 2026. Propositions 1.5–1.6, Theorems 2.1, 4.1 and 7.2, and Corollary 8.2. This page summarizes the natural-language arguments. The external formalizations below concern the unrestricted problem.
-- M. F. Singer. [Liouvillian first integrals of differential equations](https://singer.math.ncsu.edu/papers/liouvillian_first_int.pdf). Theorem 1 and its corollary.
-- G. Cousin, A. Lins Neto and J. V. Pereira. [Toward Effective Liouvillian Integration](https://arxiv.org/abs/1604.05276), Theorem 2.2 and Lemma 4.3.
-- R. Benterki and J. Llibre. [The cubic example used for replication](https://ejde.math.txstate.edu/Volumes/2012/78/benterki.pdf).
-- O. Eshkobilov, S. Kadyrov and K. Mamayusupov. [Limit-Cycle Replication via Chebyshev Pullbacks and a Quadratic Ceiling for Separable Schemes](https://arxiv.org/abs/2604.12883), Theorem 1.
-- OpenAI. [Uniform bounds for planar polynomial limit cycles](https://github.com/openai/math/tree/main/preprints/uniform-bounds-for-planar-polynomial-limit-cycles-September-24-2026). Theorem 1.1, 24 September 2026.
-- A. Gerko. Palomar records for [uniform finiteness](https://palomar-registry.org/entry?id=PALOMAR-2026-12-18-000066&version=1) and [the sextic lower bound](https://palomar-registry.org/entry?id=PALOMAR-2026-12-19-000139&version=1), December 2026.
+| Result | Manuscript | PDF page |
+|---|---|---:|
+| Attracting and repelling hyperbolic cycles | Proposition 1.6 | 6 |
+| Nonalgebraic cycles and the total return multiplicity bound | Theorem 2.1 | 8 |
+| Quadratic growth and convergence of the normalized maxima | Theorem 4.1 | 15 |
+| Exact maximum for polynomial pullbacks of a fixed field | Theorem 4.5 | 19 |
+| Bounds for large covering orders | Theorem 7.2 and Corollary 8.2 | 34, 46 |
+| Zeros of polynomial expressions in first returns and their derivatives | Theorem 9.1 | 47 |
+
+Sections 1–8 establish the degree estimates independently of the first-return zero count in Section 9. Section 9 uses OpenAI’s analytic passage estimates.
+
+[All results](README.md) · [PACE](../../README.md#featured-achievements)

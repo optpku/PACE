@@ -101,18 +101,18 @@ pace continue --run-dir outputs/even-square --message followup.md \
 
 ### 1. 希尔伯特第 16 问题——Liouvillian 可积场中非代数极限环数的二次增长
 
-**研究问题。** 次数不超过 $d$ 的平面多项式向量场能有多少条孤立周期轨道？在 Liouvillian 可积场中，记不落在任何代数曲线上的极限环数的最大值为 $A(d)$。
+**[完整证明（PDF，50 页）](docs/results/hilbert-16/Liouvillian_Limit_Cycles.pdf)** · [完整证明（Markdown）](docs/results/hilbert-16/Liouvillian_Limit_Cycles.md) · [主要结论与证明思路](docs/results/hilbert-16-limit-cycles.md)
 
-**PACE 辅助研究的结果。** 研究稿给出显式的二次上下界，并证明 $A(d)/d^2$ 收敛到一个正常数。
+**研究问题。** 次数不超过 $d$ 的实平面 Liouvillian 可积多项式向量场，最多有多少条非代数极限环？这里的非代数极限环指不落在任何代数曲线上的极限环，记其个数的最大值为 $A(d)$。
+
+**PACE 辅助研究的结果。** 我们给出显式的二次上下界，并证明 $A(d)/d^2$ 收敛到一个正的常数。
 
 $$
 \left\lfloor\frac{d+1}{4}\right\rfloor^2\le A(d)\le\frac{5d^2-d-2}{2},
 \qquad \lim_{d\to\infty}\frac{A(d)}{d^2}\in[1/16,5/2].
 $$
 
-**研究意义。** 这些非代数极限环都是双曲环。只要一个 Liouvillian 可积场含有一条非代数极限环，其**全部极限环**（包括代数环）的返回重数之和就不超过 $3d^2-2$。一般多项式场的希尔伯特数已有[六次增长下界](https://palomar-registry.org/entry?id=PALOMAR-2026-12-19-000139&version=1)。
-
-[案例详情（Markdown）](docs/results/hilbert-16-limit-cycles.md) · [一般多项式场的一致有限性](https://github.com/openai/math/tree/main/preprints/uniform-bounds-for-planar-polynomial-limit-cycles-September-24-2026)
+**研究意义。** 这些非代数极限环都是双曲环。只要一个 Liouvillian 可积场含有一条非代数极限环，其**全部极限环**（包括代数环）的返回重数之和就不超过 $3d^2-2$。
 
 ---
 
