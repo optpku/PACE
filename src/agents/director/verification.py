@@ -149,10 +149,10 @@ def _verify_candidate(
             "plan_file": plan_ref,
             "source_file": authority_ref,
         }
-        dependencies = {}
+        dependencies = _cited_survey_sources(root, proof_ref, context)
         if scoped_finding_review(root) and context.get("assignment_ref"):
-            dependencies = _review_dependencies(root, proof_ref, target_id)
-            artifact_refs.update(dependencies)
+            dependencies.update(_review_dependencies(root, proof_ref, target_id))
+        artifact_refs.update(dependencies)
 
         verification_call_ids: dict[str, str] = {}
 
@@ -300,6 +300,29 @@ def _write_repair_context(root: Path, verification_ref: str, report: Mapping[str
     reference = Path(verification_ref).with_name("repair_context.json").as_posix()
     RunWorkspace(root=root, problem_id=root.name).write_json(reference, {"input_refs": inputs})
     return reference
+
+
+def _cited_survey_sources(root, proof_ref, context):
+    """Give both reviewers only cited files published by completed Surveys."""
+    from pace.artifacts.results import cited_files
+    from pace.contracts.research.memory import read_json
+
+    results = list(context.get("completed_result_refs", ()))
+    # Proof mode records its single Survey by deliverable instead of result ref.
+    initial = work_ref(root, "orientation/survey.md")
+    if initial in context.get("input_refs", ()):
+        results.append(work_ref(root, "orientation/agent_result.json"))
+    sources = []
+    for ref in dict.fromkeys(results):
+        if Path(ref).name != "agent_result.json":
+            continue
+        result = read_json(root, ref)
+        if result.get("agent_id") != "survey" or result.get("status") != "SUCCEEDED":
+            continue
+        folder = Path(ref).parent / "sources"
+        sources.extend(path for path in result.get("published_refs", ()) if Path(path).is_relative_to(folder))
+    cited = cited_files(root, proof_ref, sources)
+    return {f"search_context_survey_{i}": ref for i, ref in enumerate(cited)}
 
 
 def _review_dependencies(root, proof_ref, target_id):

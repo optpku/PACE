@@ -60,6 +60,8 @@ Open `outputs/even-square/work/turn001/final_report.json`. Check `result`, `targ
 
 Write the hypotheses, target and allowed outcomes in `conjecture.md`. Start a separate study with web retrieval enabled by default.
 
+If you have the [ReasAtlas Skill](docs/configuration.md#reasatlas-source-retrieval), install it once in `~/.config/pace/skills/reasatlas-query/`. Survey can then search mathematical statements and save the full records in both proof and research runs.
+
 ```bash
 pace run --problem conjecture.md --problem-id my-conjecture \
   --output outputs --mode research --model YOUR_MODEL --reasoning-effort high

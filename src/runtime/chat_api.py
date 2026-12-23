@@ -31,7 +31,7 @@ from pace.artifacts.workspace import (
     path_has_symlink_component,
     work_ref,
 )
-from pace.runtime import math_tool, research_graph, research_tools
+from pace.runtime import math_tool, reasatlas, research_graph, research_tools
 from pace.runtime.chat_admission import request_limit
 from pace.runtime.chat_compaction import ChatView, codex_compact, recall
 from pace.runtime.chat_memory import MEMORY_ROLES, search_memory
@@ -317,7 +317,7 @@ def _resume_messages(root, directory, context, capabilities, initial, *, current
                 elif function["name"] == "search_memory":
                     if search_memory(tools, **args) != value:
                         raise ValueError("saved research memory selection changed")
-                elif function["name"] == "fetch_url" and value.get("artifact_ref"):
+                elif function["name"] in {"fetch_url", reasatlas.NAME} and value.get("artifact_ref"):
                     original_ref = value["artifact_ref"]
                     reads.append(
                         (original_ref, value.get("sha256") or value.get("source_sha256"), None,)
@@ -623,6 +623,8 @@ class WorkspaceTools:
                 raise ValueError("only Survey may retrieve sources")
             self.path(self.source_cache.relative_to(self.root).as_posix())
             return fetch_source(self.root, self.source_cache, timeout=self.timeout_seconds, **args)
+        if name not in {"list_files", "read_file", "search_file", "write_file"}:
+            raise ValueError("tool unavailable in this role")
         ref = args["path"]
         path = self.path(ref)
         if name == "list_files":
@@ -710,7 +712,6 @@ class WorkspaceTools:
                 raise ValueError("content must be text")
             _write_text_atomic(path, args["content"])
             return {"path": ref, "bytes": len(args["content"].encode())}
-        raise ValueError("unknown workspace tool")
 
 
 @dataclass
@@ -815,7 +816,7 @@ class ResponsesLLM(CodexLLM):
         system = (
             "You are executing one PACE mathematical role. Use the file tools to read inputs and write the requested artifacts. "
             "All paths are relative to the run workspace. Inputs are immutable. Do not invent tool results. "
-            "There is no shell or code execution tool. Network retrieval is unavailable except the Survey fetch_url tool. "
+            "There is no shell. Use only the retrieval tools explicitly offered to this role. "
             "Project method skills are local guidance, not proof authority. "
         )
         if output_schema:

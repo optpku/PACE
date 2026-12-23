@@ -174,7 +174,7 @@ def _source_urls(item):
 
 
 def _literal_locations(root, file, locator):
-    """Resolve physical file/line/page spans; named theorems remain agent work."""
+    """Resolve saved text, JSON fields and page spans without interpreting claims."""
 
     pages = re.search(r"\bpp?\.?\s*(\d+)(?:\s*[-–]\s*(\d+))?", locator, re.I)
     lines = re.search(r"\blines?\s*(\d+)(?:\s*[-–]\s*(\d+))?", locator, re.I)
@@ -186,6 +186,21 @@ def _literal_locations(root, file, locator):
             if not (ref.endswith("/" + name) or Path(file["artifact_ref"]).name == name):
                 continue
         text = path.read_text(encoding="utf-8")
+        # A record may quote an upstream file. Its line numbers do not index the JSON.
+        if path.suffix.lower() == ".json" and (field := re.search(
+            r"\bdata(?:\.[\w-]+|\[\d+\])+(?=[\s,;:`]|$)", locator
+        )):
+            try:
+                value = json.loads(text)
+                for key, index in re.findall(r"(?:^|\.)([\w-]+)|\[(\d+)\]", field[0]):
+                    if index and not isinstance(value, list):
+                        raise ValueError("JSON index requires an array")
+                    value = value[key] if key else value[int(index)]
+            except (ValueError, KeyError, TypeError, IndexError):
+                continue
+            if isinstance(value, str) and value.strip():
+                yield {"text_ref": ref, "json_path": field[0], "text": value}
+            continue
         if pages and (file["format"] == "PDF" or "\f" in text):
             start, end = int(pages[1]), int(pages[2] or pages[1])
             chunks = text.split("\f")
@@ -195,7 +210,7 @@ def _literal_locations(root, file, locator):
                     "pages": [start, end],
                     "text": "\f".join(chunks[start - 1 : end]),
                 }
-        elif lines and not pages:
+        elif lines and (not pages or file["format"] == "TEXT"):
             start, end = int(lines[1]), int(lines[2] or lines[1])
             chunks = text.splitlines()
             if 1 <= start <= end <= len(chunks):

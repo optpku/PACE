@@ -291,7 +291,8 @@ def prepare_writing_request(ws, problem, *, action, outline_ref, requirements, r
     state["resources_ref"] = f"{attempt}/resources"
     _write_text_atomic(root / state["request_ref"], request)
     materialize_run_resources(
-        root, resource_variant=resource_variant, destination=root / state["resources_ref"]
+        root, resource_variant=resource_variant, destination=root / state["resources_ref"],
+        include_reasatlas=False,
     )
     state_ref = task.state_ref(root)
     _write_json_atomic(root / state_ref, state)

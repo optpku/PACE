@@ -3,7 +3,10 @@ statements, hypotheses, locators, access uncertainty and applicability gaps;
 it need not bind each source to a target clause. Framing organizes their possible
 use. When a proof relies on a source, cite the exact result and locator and
 establish its hypotheses and relevance at the point of use. An unchecked lead
-or blueprint cannot discharge a proof obligation.
+or blueprint cannot discharge a proof obligation. For each source used or
+explicitly checked, link the saved record or excerpt directly in the proof's
+`## Internal sources` section. Use a relative Markdown link so independent
+reviewers can open the same evidence offline.
 
 External retrieval follows both the Host's setting and the assigned role's
 instructions. During mathematical research, Survey acquires external sources,

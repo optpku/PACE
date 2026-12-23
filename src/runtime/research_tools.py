@@ -12,7 +12,7 @@ from pace.artifacts.workspace import (
     _write_json_atomic, _write_text_atomic, path_has_symlink_component, work_ref,
 )
 from pace.contracts.research.memory import binding, check_binding, digest, read_json
-from pace.runtime import research_graph
+from pace.runtime import reasatlas, research_graph
 from pace.runtime.research_graph import AUTHORS
 from pace.runtime.prompts import load_prompt_template, standard_workflow
 from pace.runtime.schema import function_tool
@@ -67,8 +67,12 @@ def configure(view, llm, record):
     if view.blind or (view.declared_only and view.role not in AUTHORS):
         return [], ""
     specs, guidance = [], ""
+    atlas = reasatlas.configure(view)
+    if atlas:
+        specs.append(atlas[0])
+        guidance += atlas[1]
     if view.can_search_memory:
-        guidance = DEFINITION_GUIDE if view.role in AUTHORS | {"PLANNER"} else ""
+        guidance += DEFINITION_GUIDE if view.role in AUTHORS | {"PLANNER"} else ""
     access = research_graph.graph_access(view)
     if access:
         guidance += "\n" + load_prompt_template("director/shared_research.md", workdir=view.root)
@@ -140,6 +144,8 @@ def execute(view, name, args, *, operation_id=""):
         raise ValueError("tool unavailable in this role")
     if name == research_graph.SHARE:
         return research_graph.publish(view, args, operation_id)
+    if name == reasatlas.NAME:
+        return reasatlas.query(view, args)
     field, limit = (("query", 1200) if name == THEOREMS else ("review_id", 64)
                     if name == FEEDBACK else ("manuscript", 80000))
     if (not isinstance(args, dict) or set(args) != {field} or not isinstance(args[field], str)

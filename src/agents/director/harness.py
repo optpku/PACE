@@ -143,7 +143,10 @@ class DirectorHarness:
             resources = ws.path(ws.work_ref("resources"))
             variant = state["policy"]["resource_variant"]
             if state["phase"] == "RESOURCES" and not resources.exists():
-                materialize_run_resources(ws.root, resource_variant=variant)
+                materialize_run_resources(
+                    ws.root, resource_variant=variant,
+                    include_reasatlas=self.config.web_search_mode == "on",
+                )
             validate_resource_snapshot(resources, resource_variant=variant)
             mode = state["policy"]["mode"]
             if state["phase"] == "RESOURCES":

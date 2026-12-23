@@ -60,6 +60,8 @@ pace run --problem examples/quickstart/EVEN_SQUARE.md \
 
 在 `conjecture.md` 中写清假设、目标和允许的结论类型。以下命令新建一个研究任务，默认允许联网检索。
 
+如果你有 [ReasAtlas Skill](docs/configuration.md#reasatlas-source-retrieval)，将它安装到 `~/.config/pace/skills/reasatlas-query/` 即可。此后，proof 和 research 中的 Survey 都可以检索数学命题并保存完整记录。
+
 ```bash
 pace run --problem conjecture.md --problem-id my-conjecture \
   --output outputs --mode research --model YOUR_MODEL --reasoning-effort high

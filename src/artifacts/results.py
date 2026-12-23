@@ -182,11 +182,18 @@ def cited_manuscripts(
     root: Path, draft_ref: str, originals: Iterable[str], *, declared: Iterable[str] = ()
 ) -> list[str]:
     """Resolve direct citations only against the Host's list of mathematical originals."""
+    manuscripts = (ref for ref in originals if Path(ref).suffix == ".md")
+    return cited_files(root, draft_ref, manuscripts, declared=declared)
+
+
+def cited_files(
+    root: Path, draft_ref: str, originals: Iterable[str], *, declared: Iterable[str] = ()
+) -> list[str]:
+    """Resolve local links and code spans against an explicit file allowlist."""
     from pace.contracts.research.memory import public_file
 
     candidates = {
-        ref for ref in originals if ref != draft_ref and Path(ref).suffix == ".md"
-        and not is_rci_critic_material(ref)
+        ref for ref in originals if ref != draft_ref and not is_rci_critic_material(ref)
     }
     if not candidates:
         return []

@@ -64,19 +64,16 @@ Preserve the title, authors, year and version actually shown by the source or
 its authoritative bibliographic record. Keep unknown details explicit and
 distinguish a source you read from a reference found in another document.
 
-When retrieval is enabled and this turn has a
-`resources/skills/reasatlas-query/SKILL.md` file, use that optional Skill for
-relevant mathematical knowledge searches alongside scholarly or web sources.
-Read its `SKILL.md` and resolve `scripts/query.py` relative to that file.
-If the Skill is absent, continue with scholarly or web sources; do not invent
-a client path or treat the missing optional integration as a research failure. Fetch complete statement
-records before using search hits, keeping the returned release for follow-up
-reads. Save the full client JSON under `sources/` and use its problem-relative
-path as `artifact_ref` in the manifest, with the statement link as
-`canonical_url` and the API `request_url`, release, and record locator in the
-report. This lets downstream roles read the acquired record directly. Atlas
-coverage is complementary; an unavailable service or empty search does not
-establish that a mathematical result is absent.
+When the Host offers `query_reasatlas`, use it for the first relevant public
+mathematical lookup within the user's source limits. Read the full record
+before relying on a hit. Pin the returned release or snapshot for follow-ups.
+Use the full record's saved `artifact_ref` and human link as `canonical_url`
+in the manifest. Give the request URL, version and locator in the report.
+For JSON records point `source_locator` to the exact text field in the saved
+file (for example `data.entry.statement`), not to lines in a different file.
+Use other permitted sources for gaps and primary texts. If the tool is absent,
+unavailable or returns no matches, continue with permitted alternatives.
+An empty search does not establish absence.
 
 Beside your report, write `source_manifest.json` as an open JSON object with
 an `items` list. Keep each item's mathematical statement, assumptions and

@@ -164,30 +164,34 @@ and its dispatch remains subject to the call and time limits.
 
 ## ReasAtlas source retrieval
 
-ReasAtlas is optional. Its client and Skill are maintained separately and are
-not included in the PACE repository, wheel, or source distribution. If you have
-an authorized copy, keep it outside the PACE source tree and set:
+ReasAtlas is optional. PACE ships the Survey adapter only. To enable it for
+future runs, install a trusted copy of the separately distributed Skill at
+`~/.config/pace/skills/reasatlas-query/`. The directory must directly contain
+`SKILL.md` and `scripts/query.py`. Use regular files for the supporting Markdown,
+JSON, Python and YAML resources. To use another installation, set this override.
 
 ```bash
 export PACE_REASATLAS_SKILL_DIR="/absolute/path/to/reasatlas-query"
 ```
 
-The directory must contain `SKILL.md` and `scripts/query.py`; its supporting
-Markdown, JSON, Python and YAML files must be regular files. PACE copies those
-files into the new turn's resource snapshot. Survey may retrieve sources when `--web-search-mode on` enables it. Without a
-configured Skill, Survey uses its other retrieval tools. `off` disables
-external retrieval even when the Skill is present.
+With `--web-search-mode on`, a new turn snapshots the Skill. Only Survey gets
+`query_reasatlas`, through the same host adapter for Codex and Responses.
+Survey uses public mathematical keywords within the user's source limits,
+then checks relevant records at the returned release or snapshot. PACE saves
+the full JSON under the Survey's `sources/web_cache/reasatlas/`. Check the
+tool calls there against `source_manifest.json` to see which records were cited.
+Hits are leads. Empty results and service errors do not establish absence.
 
-Ordinary `resume` uses the saved snapshot; changing the environment does not
-replace a turn's resources. New turns and explicit writing requests use the
-current setting. Run snapshots may contain this separately supplied software;
-keep them private unless you have permission to redistribute it. Web reader exports
-omit resource snapshots.
+Set `PACE_REASATLAS_SKILL_DIR=""` to skip this integration while keeping other
+Survey tools. With no Skill, Survey can still use other permitted sources.
+`--web-search-mode off` disables Survey retrieval. Offline turns and separate
+writing tasks omit the Skill.
 
-Follow-up reads reuse the returned release ID. Survey saves the full JSON
-record, source URL and locator with the report. Empty results or service errors
-do not establish that a theorem is absent; applicability is checked in the
-mathematical workflow. See the separately supplied Skill for client settings.
+`resume` keeps the original resources. The host runs only the installed client
+and only when it matches the turn's copy. Keep that version available for
+unfinished work. Run snapshots can contain separately licensed software.
+Keep them private unless you have permission to redistribute it. Web reader
+exports omit resource snapshots.
 
 ## Paper style
 

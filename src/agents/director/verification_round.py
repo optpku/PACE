@@ -64,13 +64,6 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
     report_ref = _require_binding_value(ctx.report_artifact_ref, "report_artifact_ref")
     prefix = Path(report_ref).parent.as_posix()
     authority_projection = _source_catalog(ctx)
-    write_public_json(
-        Path(ctx.workdir),
-        ctx.authority_artifact_ref,
-        authority_projection,
-        "source_authority_ref",
-    )
-
     # Persist the exact current candidate's verification inputs before either role.
     # This only resumes a stage of this candidate; it is not a cross-proof cache.
     input_ref = f"{prefix}/verification_inputs.json"
@@ -87,6 +80,12 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
             raise ValueError("verification inputs changed for the committed candidate")
     else:
         write_public_json(Path(ctx.workdir), input_ref, snapshot, "verification inputs")
+    write_public_json(
+        Path(ctx.workdir),
+        ctx.authority_artifact_ref,
+        authority_projection,
+        "source_authority_ref",
+    )
 
     def saved_report(ref, field, allowed):
         path = ctx.workdir / ref
@@ -331,7 +330,11 @@ def _source_catalog(ctx: VerificationContext) -> dict[str, Any]:
         "schema_version": VERIFICATION_AUTHORITY_SCHEMA_VERSION,
         "source_snapshot_id": "",
         "target_contract_id": target_contract_id,
-        "items": [],
+        "items": [
+            {"artifact_ref": ref, "sha256": digest((ctx.workdir / ref).read_bytes()),
+             "authority": "SEARCH_CONTEXT_ONLY"}
+            for key, ref in ctx.search_context_refs.items() if key.startswith("search_context_survey_")
+        ],
         "inherited_authorities": inherited,
         "proof_bound_relations": proof_bound,
     }

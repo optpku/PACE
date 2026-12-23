@@ -135,18 +135,27 @@ def _installed_resource_files() -> list[Path] | None:
     return None  # Source checkouts and editable installs use their resource tree.
 
 
+def reasatlas_skill_dir() -> Path | None:
+    """An explicit setting overrides the optional per-user installation."""
+    external = os.environ.get("PACE_REASATLAS_SKILL_DIR")
+    if external is not None:
+        return Path(external.strip()).expanduser().resolve() if external.strip() else None
+    default = Path.home() / ".config" / "pace" / "skills" / "reasatlas-query"
+    return default if default.is_dir() else None
+
+
 def materialize_run_resources(
     workdir: Path,
     *,
     resource_variant: str,
     destination: Path | None = None,
+    include_reasatlas: bool = True,
 ) -> None:
     """Create one complete resource snapshot before any model call."""
 
     if resource_variant not in {"standard", "weak"}:
         raise ValueError(f"unknown resource variant: {resource_variant}")
-    external = os.environ.get("PACE_REASATLAS_SKILL_DIR", "").strip()
-    atlas = Path(external).expanduser().resolve() if external else None
+    atlas = reasatlas_skill_dir() if include_reasatlas else None
     if atlas is not None:
         for relative in ("SKILL.md", "scripts/query.py"):
             if not (atlas / relative).is_file():

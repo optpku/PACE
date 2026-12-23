@@ -28,6 +28,7 @@ initial_context with brief_markdown: one H1 (a specific title in the user's
 language, at most 60 characters) and a short paragraph preserving the objects,
 assumptions, exact goal, permitted answers, source leads and any independent
 proof or reproduction requirement. Point out the first real ambiguity or gap.
+Preserve the user's source limits. Your own offline setting does not apply to Survey.
 In research mode also include initial_context.proof_assessment with difficulty
 (routine, standard, research), plan_node_level and dependency_depth_level
 (integers 1 compact, 2 substantial, 3 research-scale). In proof mode omit
