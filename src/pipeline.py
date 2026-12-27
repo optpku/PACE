@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from pace.agents.director.harness import DirectorHarness
+from pace.artifacts.attachments import attachment_bindings, bind_attachments, stage_attachments
 from pace.artifacts.workspace import CURRENT_TURN_REF, RunWorkspace
 from pace.contracts.problem.loader import Problem
 from pace.orchestrator.memory import update_research_costs
@@ -61,6 +62,7 @@ class ProofPipeline:
         problem: Problem,
         *,
         run_dir: Path | None = None,
+        attachments: tuple[Path, ...] = (),
         on_started=None,
         research_context: dict[str, Any] | None = None,
         writing_action: str = "",
@@ -72,7 +74,7 @@ class ProofPipeline:
             if run_dir is not None
             else RunWorkspace.create(self.output_root, problem.problem_id)
         )
-        with ws.execution_lock():
+        with ws.execution_lock(), stage_attachments(ws, attachments) as staged:
             if writing_action:
                 request_ref = prepare_writing_request(
                     ws,
@@ -86,10 +88,12 @@ class ProofPipeline:
                     return complete_writing(ws, writing_action, self.director.models.writing)
             request = problem.text
             source_turn_id = ""
+            inherited = ()
             if run_dir is not None:
                 from pace.runtime.input_protection import recover_open_input_snapshots
 
                 recover_open_input_snapshots(ws.root)
+                inherited = attachment_bindings(ws.root)
                 previous_context = _previous_turn_context(ws)
                 previous = json.loads(ws.path(CURRENT_TURN_REF).read_text())
                 if previous["status"] != "completed":
@@ -105,6 +109,14 @@ class ProofPipeline:
                         *((research_context or {}).get("input_refs", ())),
                     )
                 }
+            new_refs = bind_attachments(ws, staged, inherited)
+            if new_refs:
+                request += "\n\nUser attachments (read these task snapshots):\n" + "\n".join(
+                    f"- `{ref}`" for ref in new_refs
+                )
+                if run_dir is None:
+                    problem = Problem(problem.problem_id, request, problem.source)
+            if run_dir is not None:
                 problem = Problem(
                     problem_id=ws.problem_id,
                     text=original.rstrip()

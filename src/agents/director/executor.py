@@ -189,7 +189,10 @@ class AssignmentExecutor:
         )
 
     def _turn_inputs(self):
+        from pace.artifacts.attachments import attachment_refs
+
         refs = [f"{self.round_root}/input/{name}" for name in ("request.md", "problem.md", "target_contract.json")]
+        refs.extend(attachment_refs(self.workdir))
         handoff = f"{self.round_root}/input/handoff.md"
         if (self.workdir / handoff).is_file():
             refs.append(handoff)

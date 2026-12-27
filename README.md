@@ -84,6 +84,12 @@ pace continue --run-dir outputs/even-square --message followup.md \
 
 Use `outputs/my-conjecture` instead for the research example. [Recovery details](docs/user-guide.md#resume-an-interrupted-turn) cover saved settings, unfinished writing and parallel tasks.
 
+For work based on local files, add `--attachment paper.tex` to `run` or `continue`.
+Repeat the option for multiple files. Each file is saved in the turn's input
+directory and is available to independent finding reviews. On `resume`, only a
+paused legacy finding review without bound attachments can accept files, and
+they must match copies retained by Survey in that turn.
+
 ## Read the research output
 
 | What you need | Where to look inside the problem directory |

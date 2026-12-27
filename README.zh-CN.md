@@ -84,6 +84,11 @@ pace continue --run-dir outputs/even-square --message followup.md \
 
 如果操作的是上面的猜想任务，将目录换为 `outputs/my-conjecture`。[恢复说明](docs/user-guide.md#resume-an-interrupted-turn)列出了继承的配置、未完成写作和并行任务的处理顺序。
 
+使用本地文件时，可在 `run` 或 `continue` 后添加 `--attachment paper.tex`。
+多个文件可重复使用该选项。文件会保存在本轮输入目录，供独立核验使用。
+只有旧任务在成果核验阶段暂停且没有绑定过附件时，才能在 `resume` 时补交文件。
+补交文件必须与该轮 Survey 留存的副本一致。
+
 ## 阅读研究输出
 
 | 要查看的内容 | 问题目录内的路径或生成命令 |

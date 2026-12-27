@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from pace.agents.finding_verifier import verify_finding
+from pace.artifacts.attachments import attachment_refs
 from pace.artifacts.results import (
     FINDINGS_ARCHIVE_REF,
     FINDINGS_CATALOG_REF,
@@ -281,7 +282,8 @@ def check_stage_findings(
     # A manuscript may be nominated by a different handoff from the one
     # proposing its application. Resolve publication work before either review.
     findings = {}
-    statement = work_ref(root, "input/problem.md"), work_ref(root, "input/target_contract.json")
+    statement = (work_ref(root, "input/problem.md"), work_ref(root, "input/target_contract.json"),
+                 *attachment_refs(root))
     for result_ref in dict.fromkeys(completed_result_refs):
         if Path(result_ref).name != "agent_result.json":
             continue
@@ -427,9 +429,9 @@ def _check_finding(
             raise ValueError("saved finding request binds a different manuscript version")
         for row in request["bindings"]:
             check_binding(root, row)
-        # Old interrupted requests may predate a cited sibling's PASS.
+        # A paused request may predate a cited sibling's PASS or a verified reattachment.
         # Preserve every frozen input and extend only the missing evidence.
-        missing = [ref for ref in siblings if ref not in request["inputs"]]
+        missing = [ref for ref in (*siblings, *attachment_refs(root)) if ref not in request["inputs"]]
         if missing:
             from pace.contracts.research.memory import digest
 
@@ -787,7 +789,7 @@ def _check_application_group(*, llm, root, apps, retry_errors, finding=None, ret
     bindings.extend(request.get("manuscript_bindings", []))
     # Keep the signed scope request intact on resume. Its receipt binds any
     # newly available shared evidence separately from scope-specific premises.
-    missing = [ref for ref in siblings if ref not in request["manuscript_inputs"]]
+    missing = [ref for ref in (*siblings, *attachment_refs(root)) if ref not in request["manuscript_inputs"]]
     if missing:
         bindings.extend(binding(root, ref, kind="SHARED_MANUSCRIPT_PREMISE") for ref in missing)
         request = {**request, "manuscript_inputs": [*request["manuscript_inputs"], *missing]}

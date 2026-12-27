@@ -83,6 +83,11 @@ def _main(argv: list[str] | None = None) -> int:
 
     resume_parser = sub.add_parser("resume", help="continue one existing run in its original directory")
     resume_parser.add_argument("--run-dir", required=True, type=Path)
+    for command in (run_parser, continue_parser, resume_parser):
+        command.add_argument(
+            "--attachment", action="append", type=Path, default=[],
+            help="snapshot a selected file (repeatable). On resume, only matching retained sources are accepted.",
+        )
     resume_parser.add_argument(
         "--finalize",
         action="store_true",
@@ -193,6 +198,7 @@ def _main(argv: list[str] | None = None) -> int:
         result = ProofPipeline(config).run(
             problem,
             run_dir=run_dir,
+            attachments=tuple(args.attachment),
             on_started=lambda ws: _started(ws, machine=args.json),
         )
         print_result(result, machine=args.json)
@@ -223,6 +229,10 @@ def _main(argv: list[str] | None = None) -> int:
             ws = RunWorkspace.open_existing(run_dir)
             with ws.execution_lock():
                 writing = pending_writing_request(ws.root)
+                if args.attachment:
+                    from pace.artifacts.attachments import recover_attachments
+
+                    recover_attachments(ws, tuple(args.attachment))
                 saved = saved_execution_config(
                     ws.root, writing["request"]["request_ref"] if writing else ""
                 )
