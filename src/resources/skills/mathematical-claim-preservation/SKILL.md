@@ -11,6 +11,19 @@ findings, proof passages, and applicable verification records specify what
 the research established. A previous manuscript, an outline, or editorial
 approval cannot replace those inputs.
 
+## Check claims added for exposition
+
+Check introductory comparisons, captions and remarks against the same sources
+as the formal statements. When discussing a relaxed hypothesis, identify the
+new class and check whether the conclusion and definitions stayed the same.
+If they did, a counterexample still admissible in the larger class refutes
+the universal claim there too.
+
+For example, allowing loops does not require a graph to contain one. Every
+simple graph remains admissible. If the source treats only simple graphs,
+state that convention and omit unsupported speculation. If the main argument
+depends on an unsupported step, identify the gap explicitly.
+
 ## Inspect a result before describing it
 
 For each substantive result, open its statement, connected definitions, proof,

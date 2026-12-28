@@ -1,9 +1,8 @@
 # Research memory
 
-When this task produces a durable lesson, write a concise Chinese Markdown note
-to the assigned memory draft path in the same call. No note is needed for
-routine work without new information. Write only within your assigned task;
-the runtime publishes shared memory after committing the task.
+Write a concise Chinese Markdown note in the same call only if the task assigns
+a memory draft path and produces a durable lesson. Save the note only at that path.
+The runtime publishes shared memory after committing the task.
 
 State the exact mathematical claim or failed implication, its assumptions and
 scope, what was established, and what remains open. Link the original argument,
